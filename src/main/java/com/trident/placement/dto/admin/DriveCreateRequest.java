@@ -77,9 +77,16 @@ public class DriveCreateRequest {
     @JsonAlias({ "branches", "allowedBranches", "eligibleBranches" })
     private List<String> eligibleBranches;
 
-    @Size(max = 50)
-    private String eligibleCourse; // "B.TECH"
+    /**
+     * Allowed courses for this drive (e.g. ["B.Tech", "M.Tech"]).
+     * Frontend can send as "allowedCourses", "eligibleCourses", or "courses".
+     */
+    @NotNull(message = "At least one course is required")
+    @NotEmpty(message = "Select at least one course (e.g. B.Tech, M.Tech)")
+    @JsonAlias({ "allowedCourses", "eligibleCourses", "courses" })
+    private List<String> allowedCourses; // ["B.Tech", "M.Tech"]
 
+    @NotNull(message = "Passout year is required")
     private Long passoutYear; // 2026
 
     // ── Career Marks Criteria ─────────────────────────────────────────────────
@@ -123,9 +130,6 @@ public class DriveCreateRequest {
     private String cgpaCutoffDisplay;
 
     private Boolean backlogsAllowed;
-
-    /** Allowed courses for display in JD (e.g. ["B.Tech", "MCA"]). */
-    private List<String> allowedCourses;
 
     @Size(max = 100)
     private String batch;

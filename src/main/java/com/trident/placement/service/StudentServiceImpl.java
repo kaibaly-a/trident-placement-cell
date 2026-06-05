@@ -20,6 +20,7 @@ public class StudentServiceImpl implements StudentService {
 	
 	private final StudentRepository studentRepository;
 	private final StudentCareerRepository studentCareerRepository;
+	private final DriveRepository driveRepository;
 	
 	@Override
 	public StudentDTO getStudentById(String regdno) {

@@ -113,7 +113,9 @@ public class AdminDriveServiceImpl implements AdminDriveService {
                         ? request.getDescription().trim()
                         : null)
                 .status(DriveStatus.DRAFT)          // ← DRAFT: not visible to students yet
-                .eligibleCourse(request.getEligibleCourse())
+                .eligibleCourse(request.getAllowedCourses() != null && !request.getAllowedCourses().isEmpty() 
+                        ? request.getAllowedCourses().get(0) 
+                        : "B.Tech")  // Default to first course or B.Tech
                 .passoutYear(request.getPassoutYear())
                 // Career marks criteria — null means no minimum required
                 .minTenthPercent(request.getMinTenthPercent())
@@ -123,21 +125,26 @@ public class AdminDriveServiceImpl implements AdminDriveService {
                 .build();
 
         Drive saved = adminDriveRepository.save(drive);
-        log.info("Admin created drive: {} (id={}) branches={}", saved.getCompanyName(), saved.getId(), branchList);
+        log.info("Admin created drive: {} (id={}) branches={} courses={}", saved.getCompanyName(), saved.getId(), branchList, request.getAllowedCourses());
 
-        // ── 2. Save one DRIVE_ELIGIBILITY row per branch ──────────────────────
-        String course = request.getEligibleCourse();
+        // ── 2. Save DRIVE_ELIGIBILITY rows for each BRANCH × COURSE combination ──
+        List<String> courseList = Objects.requireNonNullElse(request.getAllowedCourses(), List.of("B.Tech"));
         Long passoutYear = request.getPassoutYear();
-        List<DriveEligibility> eligRows = branchList.stream()
-                .map(branch -> DriveEligibility.builder()
+        
+        List<DriveEligibility> eligRows = new ArrayList<>();
+        for (String branch : branchList) {
+            for (String course : courseList) {
+                eligRows.add(DriveEligibility.builder()
                         .drive(saved)
                         .branchCode(branch)
                         .course(course)
                         .passoutYear(passoutYear)
-                        .build())
-                .collect(Collectors.toList());
+                        .build());
+            }
+        }
         driveEligibilityRepository.saveAll(eligRows);
-        log.info("Saved {} DRIVE_ELIGIBILITY rows for drive id={}", eligRows.size(), saved.getId());
+        log.info("Saved {} DRIVE_ELIGIBILITY rows for drive id={} (branches={}, courses={})", 
+                eligRows.size(), saved.getId(), branchList.size(), courseList.size());
 
         // ── 3. Save the Job Description (if any JD fields are present) ────────
         buildAndSaveJd(saved, request);
