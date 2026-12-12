@@ -16,7 +16,7 @@ import org.springframework.web.bind.annotation.*;
  * GET  /api/admin/cgpa/{regdno}        → View stored CGPA for a student
  */
 @RestController
-@RequestMapping("/api/admin/cgpa")
+@RequestMapping({"/api/admin/cgpa", "/api/tpo/cgpa"})
 @RequiredArgsConstructor
 @Slf4j
 //@PreAuthorize("hasRole('ADMIN')")

@@ -21,7 +21,9 @@ import java.util.List;
 /**
  * Admin Drive Management
  *
- * All endpoints require ROLE_ADMIN.
+ * Available to ROLE_ADMIN and ROLE_TPO. The same endpoints are served under both
+ * /api/admin/drives and /api/tpo/drives (the TPO portal calls the /api/tpo form).
+ * Heavy bulk maintenance operations stay ADMIN-only (see method annotations).
  * @PreAuthorize is a second layer of defence in addition to SecurityConfig.
  *
  * GET    /api/admin/drives              → All drives with applicant counts
@@ -32,10 +34,10 @@ import java.util.List;
  * PATCH  /api/admin/drives/{id}/status  → Toggle OPEN ↔ CLOSED
  */
 @RestController
-@RequestMapping("/api/admin/drives")
+@RequestMapping({"/api/admin/drives", "/api/tpo/drives"})
 @RequiredArgsConstructor
 @Slf4j
-@PreAuthorize("hasRole('ADMIN')")
+@PreAuthorize("hasAnyRole('ADMIN', 'TPO')")
 public class AdminDriveController {
 
     private final AdminDriveService       adminDriveService;
@@ -155,6 +157,7 @@ public class AdminDriveController {
      * Use this once to fix all drives that were created before branches were set.
      * The job runs asynchronously — returns immediately.
      */
+    @PreAuthorize("hasRole('ADMIN')")
     @PostMapping("/recompute-all-eligibility")
     public ResponseEntity<ApiResponse<String>> recomputeAllEligibility() {
         List<Long> driveIds = adminDriveRepository.findAllIds();

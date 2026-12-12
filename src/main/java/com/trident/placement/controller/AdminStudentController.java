@@ -26,10 +26,10 @@ import java.util.List;
  * GET  /api/admin/students/{regdno}/applications   → Student's full application history
  */
 @RestController
-@RequestMapping("/api/admin")
+@RequestMapping({"/api/admin", "/api/tpo"})
 @RequiredArgsConstructor
 @Slf4j
-@PreAuthorize("hasRole('ADMIN')")
+@PreAuthorize("hasAnyRole('ADMIN', 'TPO')")
 public class AdminStudentController {
 
     private final AdminStudentService adminStudentService;

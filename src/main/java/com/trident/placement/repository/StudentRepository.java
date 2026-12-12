@@ -148,4 +148,19 @@ public interface StudentRepository extends JpaRepository<Student, String> {
                         "ORDER BY s.REGDNO ASC", nativeQuery = true)
         List<Student> findStudentsForPreviewByBranch(
                         @Param("branches") java.util.Set<String> branches);
+
+        // ── TPO analytics: cohort lookups by passout year ─────────────────────────
+
+        /**
+         * All students of one graduating batch (DEGREE_YOP = passout year).
+         * Used by the TPO dashboard / analytics as the placement-eligible cohort.
+         */
+        List<Student> findByDegreeYop(Long degreeYop);
+
+        /**
+         * Distinct passout years present in the STUDENT table (newest first).
+         * Feeds the "Batch" dropdown in the TPO portal.
+         */
+        @Query("SELECT DISTINCT s.degreeYop FROM Student s WHERE s.degreeYop IS NOT NULL ORDER BY s.degreeYop DESC")
+        List<Long> findDistinctDegreeYops();
 }

@@ -36,8 +36,8 @@ public class DriveJDController {
 
     // ── Admin: Create ─────────────────────────────────────────────────────────
 
-    @PostMapping("/api/admin/drives/{driveId}/jd")
-    @PreAuthorize("hasRole('ADMIN')")
+    @PostMapping({"/api/admin/drives/{driveId}/jd", "/api/tpo/drives/{driveId}/jd"})
+    @PreAuthorize("hasAnyRole('ADMIN', 'TPO')")
     public ResponseEntity<ApiResponse<DriveJDResponse>> createJD(
             @PathVariable Long driveId,
             @Valid @RequestBody DriveJDRequest request) {
@@ -51,8 +51,8 @@ public class DriveJDController {
 
     // ── Admin: Update ─────────────────────────────────────────────────────────
 
-    @PutMapping("/api/admin/drives/{driveId}/jd")
-    @PreAuthorize("hasRole('ADMIN')")
+    @PutMapping({"/api/admin/drives/{driveId}/jd", "/api/tpo/drives/{driveId}/jd"})
+    @PreAuthorize("hasAnyRole('ADMIN', 'TPO')")
     public ResponseEntity<ApiResponse<DriveJDResponse>> updateJD(
             @PathVariable Long driveId,
             @Valid @RequestBody DriveJDRequest request) {
@@ -65,8 +65,8 @@ public class DriveJDController {
 
     // ── Admin: Upsert (used by frontend "Save & Publish" button) ─────────────
 
-    @PatchMapping("/api/admin/drives/{driveId}/jd")
-    @PreAuthorize("hasRole('ADMIN')")
+    @PatchMapping({"/api/admin/drives/{driveId}/jd", "/api/tpo/drives/{driveId}/jd"})
+    @PreAuthorize("hasAnyRole('ADMIN', 'TPO')")
     public ResponseEntity<ApiResponse<DriveJDResponse>> upsertJD(
             @PathVariable Long driveId,
             @Valid @RequestBody DriveJDRequest request) {
@@ -79,8 +79,8 @@ public class DriveJDController {
 
     // ── Admin: Get (preview — no eligibility check) ───────────────────────────
 
-    @GetMapping("/api/admin/drives/{driveId}/jd")
-    @PreAuthorize("hasRole('ADMIN')")
+    @GetMapping({"/api/admin/drives/{driveId}/jd", "/api/tpo/drives/{driveId}/jd"})
+    @PreAuthorize("hasAnyRole('ADMIN', 'TPO')")
     public ResponseEntity<ApiResponse<DriveJDResponse>> getJDAdmin(
             @PathVariable Long driveId) {
 
@@ -90,8 +90,8 @@ public class DriveJDController {
 
     // ── Admin: Delete ─────────────────────────────────────────────────────────
 
-    @DeleteMapping("/api/admin/drives/{driveId}/jd")
-    @PreAuthorize("hasRole('ADMIN')")
+    @DeleteMapping({"/api/admin/drives/{driveId}/jd", "/api/tpo/drives/{driveId}/jd"})
+    @PreAuthorize("hasAnyRole('ADMIN', 'TPO')")
     public ResponseEntity<ApiResponse<Void>> deleteJD(
             @PathVariable Long driveId) {
 

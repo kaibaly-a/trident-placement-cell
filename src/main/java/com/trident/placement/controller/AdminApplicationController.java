@@ -29,10 +29,10 @@ import java.util.List;
  * GET    /api/admin/applications/export?driveId={id}      → Export by drive as CSV
  */
 @RestController
-@RequestMapping("/api/admin/applications")
+@RequestMapping({"/api/admin/applications", "/api/tpo/applications"})
 @RequiredArgsConstructor
 @Slf4j
-@PreAuthorize("hasRole('ADMIN')")
+@PreAuthorize("hasAnyRole('ADMIN', 'TPO')")
 public class AdminApplicationController {
 
     private final AdminApplicationService adminApplicationService;

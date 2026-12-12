@@ -30,7 +30,7 @@ import java.util.List;
  * PATCH  /api/admin/drives/{driveId}/shortlist/bulk      → Bulk update round status
  */
 @RestController
-@RequestMapping("/api/admin/drives/{driveId}/shortlist")
+@RequestMapping({"/api/admin/drives/{driveId}/shortlist", "/api/tpo/drives/{driveId}/shortlist"})
 @RequiredArgsConstructor
 @Slf4j
 @PreAuthorize("hasRole('ADMIN') or hasRole('TPO')")
