@@ -353,6 +353,14 @@ private BigDecimal resolveCareerMark(BigDecimal value) {
     // ── Private helpers ───────────────────────────────────────────────────────
 
     /**
+     * Public entry point to the same BPUT lookup used by the bulk refresh.
+     * Used by the TPO scoped-refresh job (CgpaRefreshJobService). Returns null on failure.
+     */
+    public BigDecimal fetchCgpaForStudent(Student student) {
+        return fetchFromBput(student);
+    }
+
+    /**
      * Calls BputResultService to fetch and calculate CGPA for a student.
      * Returns null if BPUT has no data or the call fails.
      */
@@ -378,6 +386,7 @@ private BigDecimal resolveCareerMark(BigDecimal value) {
         studentCgpaRepository.findByRegdno(regdno).ifPresentOrElse(
                 existing -> {
                     existing.setCgpa(cgpa);
+                    existing.setUpdatedAt(java.time.LocalDateTime.now());
                     studentCgpaRepository.save(existing);
                 },
                 () -> studentCgpaRepository.save(
