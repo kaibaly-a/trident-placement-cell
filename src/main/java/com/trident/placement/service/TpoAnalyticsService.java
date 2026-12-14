@@ -14,6 +14,7 @@ import com.trident.placement.repository.AdminApplicationRepository;
 import com.trident.placement.repository.AdminDriveRepository;
 import com.trident.placement.repository.StudentCgpaRepository;
 import com.trident.placement.repository.StudentRepository;
+import com.trident.placement.util.BatchYearResolver;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -296,24 +297,10 @@ public class TpoAnalyticsService {
         return c;
     }
 
-    /**
-     * Picks the batch to show when the caller doesn't choose one:
-     * the batch currently in its placement season. B.Tech batches graduate around
-     * June/July, so from July onward the season belongs to NEXT year's passout batch.
-     * (e.g. Dec 2026 -> batch of 2027; Mar 2026 -> batch of 2026)
-     */
+    /** Uses the caller's batch, or the active placement batch (see BatchYearResolver). */
     private Long resolveYear(Long requested, List<Long> years) {
         if (requested != null) return requested;
-        if (years == null || years.isEmpty()) return null;
-
-        LocalDate today = LocalDate.now();
-        long season = today.getMonthValue() >= 7 ? today.getYear() + 1L : today.getYear();
-
-        // years are sorted newest first -> first one that is not in the future
-        for (Long y : years) {
-            if (y != null && y <= season) return y;
-        }
-        return years.get(years.size() - 1);
+        return BatchYearResolver.resolveActiveYear(years);
     }
 
     private Map<String, Outcome> buildOutcomes(Cohort c) {
