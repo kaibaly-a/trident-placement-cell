@@ -45,8 +45,14 @@ public final class StudentMgmtDtos {
         private BigDecimal minCgpa;
         private BigDecimal maxCgpa;
         private Boolean cgpaMissing;
+        /**
+         * 10th / 12th percentage: ANY (default) | NON_CAREER (recorded and below 60) | 60 | 70 | 80 | 90
+         * (recorded and at least that value). Missing or zero values only pass ANY.
+         */
+        private String tenthPct;
+        private String twelfthPct;
         private String q;
-        /** name | regdno | branch | passoutYear | cgpa | applications | offers */
+        /** name | regdno | branch | passoutYear | cgpa | tenth | twelfth | applications | offers */
         private String sort;
         private String dir;
         private int page = 0;
@@ -97,6 +103,9 @@ public final class StudentMgmtDtos {
         private String admissionYear;
         private Double cgpa;
         private String cgpaUpdatedAt;
+        /** STUDENT_CAREER.TENTHPERCENTAGE / TWELVTHPERCENTAGE; null when not recorded */
+        private Double tenthPercentage;
+        private Double twelfthPercentage;
         private long totalApplications;
         private long activeApplications;
         private long offers;
@@ -261,6 +270,8 @@ public final class StudentMgmtDtos {
         private Long passoutYear;
         /** Optional extra narrowing when refreshing a batch. */
         private String branch;
+        /** Alternative to regdnos: a selection the server re-evaluates (supports "all matching"). */
+        private StudentSelection selection;
     }
 
     @Data
@@ -299,6 +310,37 @@ public final class StudentMgmtDtos {
     public static class AssignRequest {
         private Long driveId;
         private List<String> regdnos;
+        /** Alternative to regdnos: a selection the server re-evaluates (supports "all matching"). */
+        private StudentSelection selection;
+    }
+
+    // ── Selection (picked students, or every student matching the filters) ─────
+
+    /**
+     * Either an explicit list of students (selectAllMatching = false, regdnos), or every student
+     * matching {@code filters} at the time of the request minus {@code excludedRegdnos}.
+     * The server always re-runs the filters; the browser never loads the full list.
+     */
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @Builder
+    public static class StudentSelection {
+        private boolean selectAllMatching;
+        private List<String> regdnos;
+        private StudentFilter filters;
+        private List<String> excludedRegdnos;
+    }
+
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class SelectionSummary {
+        private long count;
+        /** Email addresses on record for the selected students (distinct, non-empty). */
+        private List<String> emails;
+        private long withoutEmail;
     }
 
     @Data

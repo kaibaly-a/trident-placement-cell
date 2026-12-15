@@ -56,7 +56,7 @@ import java.util.Set;
 @Slf4j
 public class TpoStudentActionService {
 
-    private static final int MAX_ASSIGN_BATCH = 500;
+    public static final int MAX_ASSIGN_BATCH = 500;
 
     private final StudentRepository studentRepository;
     private final StudentCareerRepository studentCareerRepository;
