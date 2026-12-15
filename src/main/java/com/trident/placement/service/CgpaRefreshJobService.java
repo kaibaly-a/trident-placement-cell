@@ -40,7 +40,7 @@ import java.util.UUID;
 @Slf4j
 public class CgpaRefreshJobService {
 
-    private static final int MAX_STUDENTS_PER_JOB = 3000;
+    public static final int MAX_STUDENTS_PER_JOB = 3000;
     private static final int MAX_JOBS_KEPT = 20;
     private static final int MAX_FAILURES_KEPT = 300;
 

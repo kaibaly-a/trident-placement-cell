@@ -9,6 +9,8 @@ import com.trident.placement.dto.tpo.StudentMgmtDtos.CgpaJob;
 import com.trident.placement.dto.tpo.StudentMgmtDtos.CgpaRefreshRequest;
 import com.trident.placement.dto.tpo.StudentMgmtDtos.PageResult;
 import com.trident.placement.dto.tpo.StudentMgmtDtos.Profile;
+import com.trident.placement.dto.tpo.StudentMgmtDtos.SelectionSummary;
+import com.trident.placement.dto.tpo.StudentMgmtDtos.StudentSelection;
 import com.trident.placement.dto.tpo.StudentMgmtDtos.Stats;
 import com.trident.placement.dto.tpo.StudentMgmtDtos.StudentFilter;
 import com.trident.placement.service.CgpaRefreshJobService;
@@ -94,8 +96,30 @@ public class TpoStudentController {
         return ResponseEntity.ok(ApiResponse.ok(actionService.getProfile(regdno)));
     }
 
+    /** Count and email addresses of a selection (picked students or "all matching"). */
+    @PostMapping("/students/selection/summary")
+    public ResponseEntity<ApiResponse<SelectionSummary>> selectionSummary(@RequestBody StudentSelection selection) {
+        return ResponseEntity.ok(ApiResponse.ok(queryService.summarize(selection)));
+    }
+
+    /** Excel (.xlsx) of the selected students only; the filters are re-evaluated on the server. */
+    @PostMapping("/students/export-selection")
+    public ResponseEntity<byte[]> exportSelection(@RequestBody StudentSelection selection) {
+        TpoStudentQueryService.XlsxExport x = queryService.exportSelectionXlsx(selection);
+        String filename = "selected_students_" + x.count() + "_" + java.time.LocalDate.now() + ".xlsx";
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
+                .header("X-Row-Count", String.valueOf(x.count()))
+                .header(HttpHeaders.ACCESS_CONTROL_EXPOSE_HEADERS, "Content-Disposition, X-Row-Count")
+                .contentType(MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+                .body(x.bytes());
+    }
+
     @PostMapping("/cgpa/refresh")
     public ResponseEntity<ApiResponse<CgpaJob>> refreshCgpa(@RequestBody CgpaRefreshRequest request) {
+        if (request.getSelection() != null) {
+            request.setRegdnos(queryService.resolveRegdnos(request.getSelection(), CgpaRefreshJobService.MAX_STUDENTS_PER_JOB));
+        }
         CgpaJob job = cgpaJobService.createJob(request, currentUser());
         cgpaJobService.runJob(job.getId());   // runs in the background (@Async)
         return ResponseEntity.ok(ApiResponse.ok("CGPA refresh started", job));
@@ -113,6 +137,9 @@ public class TpoStudentController {
 
     @PostMapping("/bulk/assign-to-drive")
     public ResponseEntity<ApiResponse<AssignResult>> assignToDrive(@RequestBody AssignRequest request) {
+        if (request.getSelection() != null) {
+            request.setRegdnos(queryService.resolveRegdnos(request.getSelection(), TpoStudentActionService.MAX_ASSIGN_BATCH));
+        }
         return ResponseEntity.ok(ApiResponse.ok(actionService.assignToDrive(request)));
     }
 

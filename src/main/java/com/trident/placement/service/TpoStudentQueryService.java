@@ -5,6 +5,8 @@ import com.trident.placement.dto.tpo.StudentMgmtDtos.BatchOption;
 import com.trident.placement.dto.tpo.StudentMgmtDtos.BranchRow;
 import com.trident.placement.dto.tpo.StudentMgmtDtos.PageResult;
 import com.trident.placement.dto.tpo.StudentMgmtDtos.Row;
+import com.trident.placement.dto.tpo.StudentMgmtDtos.SelectionSummary;
+import com.trident.placement.dto.tpo.StudentMgmtDtos.StudentSelection;
 import com.trident.placement.dto.tpo.StudentMgmtDtos.Stats;
 import com.trident.placement.dto.tpo.StudentMgmtDtos.StudentFilter;
 import com.trident.placement.enums.ApplicationStatus;
@@ -46,6 +48,9 @@ public class TpoStudentQueryService {
 
     private static final int MAX_PAGE_SIZE = 100;
     private static final int MAX_EXPORT_ROWS = 50000;
+    /** Oracle allows at most 1000 values in one IN list. */
+    private static final int IN_CHUNK = 900;
+    private static final Set<String> PERCENT_THRESHOLDS = Set.of("60", "70", "80", "90");
 
     private static final Set<String> SCOPES = Set.of("BATCH", "ALUMNI", "ALL", "UNASSIGNED");
     private static final Set<String> PLACEMENT_STATUSES = Set.of(
@@ -61,12 +66,14 @@ public class TpoStudentQueryService {
                    s.DEGREE_YOP AS yop, s.ADMISSIONYEAR AS adm,
                    c.cgpa AS cgpa, c.updated_at AS cgpa_updated,
                    NVL(a.total_apps, 0) AS total_apps, NVL(a.active_apps, 0) AS active_apps,
-                   NVL(a.offers, 0) AS offers, NVL(e.elig, 0) AS elig
+                   NVL(a.offers, 0) AS offers, NVL(e.elig, 0) AS elig,
+                   sc.TENTHPERCENTAGE AS tenth_pct, sc.TWELVTHPERCENTAGE AS twelfth_pct
             """;
 
     private static final String FROM_CLAUSE = """
             FROM STUDENT s
             LEFT JOIN student_cgpa c ON c.regdno = s.REGDNO
+            LEFT JOIN STUDENT_CAREER sc ON sc.REGDNO = s.REGDNO
             LEFT JOIN (
                 SELECT regdno AS a_regdno,
                        COUNT(*) AS total_apps,
@@ -255,6 +262,184 @@ public class TpoStudentQueryService {
         return sb.toString();
     }
 
+    // ══════════════════════════════════════════════════════════════════════════
+    // Selection (explicit students, or "all matching" re-evaluated here)
+    // ══════════════════════════════════════════════════════════════════════════
+
+    /** WHERE clause for a selection. "All matching" re-runs the filters against the database. */
+    private Where selectionWhere(StudentSelection sel) {
+        if (sel == null) throw new IllegalArgumentException("Select at least one student");
+        if (sel.isSelectAllMatching()) {
+            StudentFilter f = sel.getFilters() != null ? sel.getFilters() : new StudentFilter();
+            Where w = buildWhere(f, activeYear(), true, true);
+            List<String> excluded = cleanIds(sel.getExcludedRegdnos());
+            for (int i = 0; i < excluded.size(); i += IN_CHUNK) {
+                String param = "ex" + i;
+                w.sql.append(" AND s.REGDNO NOT IN (:").append(param).append(")");
+                w.params.put(param, excluded.subList(i, Math.min(i + IN_CHUNK, excluded.size())));
+            }
+            return w;
+        }
+        List<String> ids = cleanIds(sel.getRegdnos());
+        if (ids.isEmpty()) throw new IllegalArgumentException("Select at least one student");
+        Where w = new Where();
+        w.sql.append(" AND (");
+        for (int i = 0; i < ids.size(); i += IN_CHUNK) {
+            String param = "id" + i;
+            if (i > 0) w.sql.append(" OR ");
+            w.sql.append("s.REGDNO IN (:").append(param).append(")");
+            w.params.put(param, ids.subList(i, Math.min(i + IN_CHUNK, ids.size())));
+        }
+        w.sql.append(")");
+        return w;
+    }
+
+    private String selectionOrder(StudentSelection sel) {
+        return orderBy(sel != null && sel.getFilters() != null ? sel.getFilters() : new StudentFilter());
+    }
+
+    private static List<String> cleanIds(List<String> raw) {
+        Set<String> ids = new java.util.LinkedHashSet<>();
+        if (raw != null) {
+            for (String r : raw) {
+                if (r != null && !r.isBlank()) ids.add(r.trim());
+            }
+        }
+        return new ArrayList<>(ids);
+    }
+
+    /**
+     * Registration numbers of the selected students, in table order. Refuses (rather than
+     * silently truncating) when the selection holds more than {@code max} students.
+     */
+    @Transactional(readOnly = true)
+    public List<String> resolveRegdnos(StudentSelection sel, int max) {
+        Where w = selectionWhere(sel);
+        String sql = "SELECT regdno FROM (SELECT s.REGDNO AS regdno " + FROM_CLAUSE + w.sql + selectionOrder(sel)
+                + ") WHERE ROWNUM <= :maxRows";
+        Map<String, Object> params = new LinkedHashMap<>(w.params);
+        params.put("maxRows", max + 1);
+        List<String> out = new ArrayList<>();
+        for (Object[] r : rows(sql, params)) out.add(str(r[0]));
+        if (out.isEmpty()) throw new IllegalArgumentException("No students match this selection");
+        if (out.size() > max) {
+            throw new IllegalArgumentException("This selection has more than " + max
+                    + " students. Narrow the filters or untick some students.");
+        }
+        return out;
+    }
+
+    /** Selected count and email addresses, without loading the student rows into the browser. */
+    @Transactional(readOnly = true)
+    public SelectionSummary summarize(StudentSelection sel) {
+        Where w = selectionWhere(sel);
+        long count = 0;
+        long withoutEmail = 0;
+        Set<String> emails = new java.util.LinkedHashSet<>();
+        String sql = "SELECT TRIM(s.EMAIL) " + FROM_CLAUSE + w.sql + selectionOrder(sel);
+        for (Object[] r : rows(sql, w.params)) {
+            count++;
+            String e = str(r[0]);
+            if (e == null || e.isBlank()) withoutEmail++;
+            else emails.add(e);
+        }
+        return SelectionSummary.builder().count(count).emails(new ArrayList<>(emails)).withoutEmail(withoutEmail).build();
+    }
+
+    /** Excel file of the selected students (company shortlist format). */
+    @Transactional(readOnly = true)
+    public XlsxExport exportSelectionXlsx(StudentSelection sel) {
+        Where w = selectionWhere(sel);
+        List<Row> rows = fetchRows(w, selectionOrder(sel), 0, MAX_EXPORT_ROWS);
+        if (rows.isEmpty()) throw new IllegalArgumentException("No students match this selection");
+
+        String[] header = {"Student Name", "Email", "Phone Number", "Roll Number", "Branch", "Passout Year",
+                "10th %", "12th %", "CGPA", "Placement Status"};
+        try (org.apache.poi.xssf.streaming.SXSSFWorkbook wb = new org.apache.poi.xssf.streaming.SXSSFWorkbook(200);
+             java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
+            org.apache.poi.ss.usermodel.Sheet sheet = wb.createSheet("Students");
+
+            org.apache.poi.ss.usermodel.Font bold = wb.createFont();
+            bold.setBold(true);
+            org.apache.poi.ss.usermodel.CellStyle headStyle = wb.createCellStyle();
+            headStyle.setFont(bold);
+            org.apache.poi.ss.usermodel.CellStyle textStyle = wb.createCellStyle();
+            textStyle.setDataFormat(wb.createDataFormat().getFormat("@"));
+            org.apache.poi.ss.usermodel.CellStyle numStyle = wb.createCellStyle();
+            numStyle.setDataFormat(wb.createDataFormat().getFormat("0.00"));
+
+            org.apache.poi.ss.usermodel.Row h = sheet.createRow(0);
+            for (int i = 0; i < header.length; i++) {
+                org.apache.poi.ss.usermodel.Cell c = h.createCell(i);
+                c.setCellValue(header[i]);
+                c.setCellStyle(headStyle);
+            }
+            sheet.createFreezePane(0, 1);
+
+            int r = 1;
+            for (Row row : rows) {
+                org.apache.poi.ss.usermodel.Row x = sheet.createRow(r++);
+                text(x, 0, row.getName(), textStyle);
+                text(x, 1, row.getEmail(), textStyle);
+                text(x, 2, row.getPhone(), textStyle);   // text: keeps leading zeros / no scientific notation
+                text(x, 3, row.getRegdno(), textStyle);
+                text(x, 4, row.getBranch(), textStyle);
+                if (row.getPassoutYear() != null) x.createCell(5).setCellValue(row.getPassoutYear());
+                number(x, 6, row.getTenthPercentage(), numStyle);
+                number(x, 7, row.getTwelfthPercentage(), numStyle);
+                number(x, 8, row.getCgpa(), numStyle);
+                text(x, 9, placementLabel(row.getPlacementStatus()), textStyle);
+            }
+            int[] widths = {28, 34, 16, 16, 10, 12, 9, 9, 8, 16};
+            for (int i = 0; i < widths.length; i++) sheet.setColumnWidth(i, widths[i] * 256);
+
+            wb.write(out);
+            wb.dispose();
+            return new XlsxExport(out.toByteArray(), rows.size());
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException("Could not build the Excel file", e);
+        }
+    }
+
+    /** Excel bytes plus the number of students written. */
+    public record XlsxExport(byte[] bytes, int count) {
+    }
+
+    private static void text(org.apache.poi.ss.usermodel.Row x, int col, String v,
+                             org.apache.poi.ss.usermodel.CellStyle style) {
+        org.apache.poi.ss.usermodel.Cell c = x.createCell(col);
+        c.setCellStyle(style);
+        c.setCellValue(v == null || v.isBlank() ? "\u2014" : v.trim());
+    }
+
+    private static void number(org.apache.poi.ss.usermodel.Row x, int col, Double v,
+                               org.apache.poi.ss.usermodel.CellStyle style) {
+        org.apache.poi.ss.usermodel.Cell c = x.createCell(col);
+        if (v == null) {
+            c.setCellValue("\u2014");
+        } else {
+            c.setCellValue(v);
+            c.setCellStyle(style);
+        }
+    }
+
+    private static String placementLabel(String status) {
+        if (status == null) return null;
+        switch (status) {
+            case "PLACED": return "Placed";
+            case "IN_PROCESS": return "In process";
+            case "NOT_SELECTED": return "Not selected";
+            case "NOT_APPLIED": return "Not applied";
+            default: return status;
+        }
+    }
+
+    /** Percentage from STUDENT_CAREER; 0 means "not recorded". */
+    private static Double pct(Object o) {
+        Double d = dbl(o);
+        return d == null || d <= 0 ? null : d;
+    }
+
     /** Placement status from the three counts (shared with the profile service). */
     public static String statusOf(long totalApps, long activeApps, long offers) {
         if (offers > 0) return "PLACED";
@@ -328,6 +513,9 @@ public class TpoStudentQueryService {
             w.sql.append(" AND c.cgpa IS NULL");
         }
 
+        appendPercentage(w, "sc.TENTHPERCENTAGE", f.getTenthPct(), "10th");
+        appendPercentage(w, "sc.TWELVTHPERCENTAGE", f.getTwelfthPct(), "12th");
+
         if (notBlank(f.getQ())) {
             String escaped = f.getQ().trim().toLowerCase(Locale.ROOT)
                     .replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
@@ -342,6 +530,29 @@ public class TpoStudentQueryService {
             appendApplicationStatus(w, f.getApplicationStatus());
         }
         return w;
+    }
+
+    /**
+     * 10th / 12th percentage filter. A value of 0 is treated as "not recorded", the same rule
+     * drive eligibility uses, so missing data never passes a threshold.
+     *   ANY         no condition
+     *   NON_CAREER  recorded and below 60
+     *   60|70|80|90 recorded and at least that value
+     */
+    private void appendPercentage(Where w, String column, String raw, String label) {
+        if (!notBlank(raw)) return;
+        String v = raw.trim().toUpperCase(Locale.ROOT);
+        if ("ANY".equals(v) || "ALL".equals(v)) return;
+        if ("NON_CAREER".equals(v)) {
+            w.sql.append(" AND ").append(column).append(" > 0 AND ").append(column).append(" < 60");
+            return;
+        }
+        if (!PERCENT_THRESHOLDS.contains(v)) {
+            throw new IllegalArgumentException("Unknown " + label + " percentage filter: " + raw);
+        }
+        String param = "pct" + w.params.size();
+        w.sql.append(" AND ").append(column).append(" >= :").append(param);
+        w.params.put(param, Integer.valueOf(v));
     }
 
     private void appendPlacementStatus(Where w, String raw) {
@@ -429,6 +640,12 @@ public class TpoStudentQueryService {
             case "cgpa":
                 expr = "c.cgpa";
                 break;
+            case "tenth":
+                expr = "NULLIF(sc.TENTHPERCENTAGE, 0)";
+                break;
+            case "twelfth":
+                expr = "NULLIF(sc.TWELVTHPERCENTAGE, 0)";
+                break;
             case "applications":
                 expr = "NVL(a.total_apps, 0)";
                 break;
@@ -474,6 +691,8 @@ public class TpoStudentQueryService {
                     .activeApplications(active)
                     .offers(offers)
                     .eligibleDrives(num(r[13]))
+                    .tenthPercentage(pct(r[14]))
+                    .twelfthPercentage(pct(r[15]))
                     .placementStatus(statusOf(total, active, offers))
                     .build());
         }
@@ -502,13 +721,24 @@ public class TpoStudentQueryService {
     @SuppressWarnings("unchecked")
     private List<Object[]> rows(String sql, Map<String, Object> params) {
         Query q = em.createNativeQuery(sql);
-        for (Map.Entry<String, Object> e : params.entrySet()) q.setParameter(e.getKey(), e.getValue());
+        bind(q, params);
         List<Object> raw = q.getResultList();
         List<Object[]> out = new ArrayList<>();
         for (Object o : raw) {
             out.add(o instanceof Object[] ? (Object[]) o : new Object[]{o});
         }
         return out;
+    }
+
+    /** Binds parameters; collections (IN lists) are bound as parameter lists. */
+    private static void bind(Query q, Map<String, Object> params) {
+        for (Map.Entry<String, Object> e : params.entrySet()) {
+            if (e.getValue() instanceof java.util.Collection<?> c) {
+                q.unwrap(org.hibernate.query.Query.class).setParameterList(e.getKey(), c);
+            } else {
+                q.setParameter(e.getKey(), e.getValue());
+            }
+        }
     }
 
     private Object[] firstRow(String sql, Map<String, Object> params) {
@@ -522,7 +752,7 @@ public class TpoStudentQueryService {
 
     private Object single(String sql, Map<String, Object> params) {
         Query q = em.createNativeQuery(sql);
-        for (Map.Entry<String, Object> e : params.entrySet()) q.setParameter(e.getKey(), e.getValue());
+        bind(q, params);
         return q.getSingleResult();
     }
 
