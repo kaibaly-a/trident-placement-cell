@@ -50,6 +50,7 @@ public class AuthService {
                     "/dashboard",
                     "/drives",
                     "/applications",
+                    "/offers",
                     "/notifications",
                     "/profile"
             ),

@@ -47,6 +47,13 @@ public interface ShortlistService {
     ShortlistSummaryResponse getSummary(Long driveId);
 
     /**
+     * Records the final result (SELECTED / NOT_SELECTED) or resets it for applications of a drive.
+     * SELECTED requires every elimination round to be PASSED.
+     */
+    BulkShortlistResult recordFinalResult(Long driveId, com.trident.placement.dto.admin.FinalResultRequest request,
+                                          String updatedByEmail);
+
+    /**
      * Returns CSV bytes for export.
      * If roundName is provided, exports only that round's data.
      * If status is provided (e.g. "PASSED"), filters to only those rows.

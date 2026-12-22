@@ -57,7 +57,31 @@ public class AdminDriveServiceImpl implements AdminDriveService {
     @Override
     @Transactional(readOnly = true)
     public List<AdminDriveResponse> getAllDrivesWithCounts() {
-        List<Drive> drives = adminDriveRepository.findAll();
+        return getDrivesWithCounts("ALL");
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<AdminDriveResponse> getDrivesWithCounts(String status) {
+        String s = status == null ? "ALL" : status.trim().toUpperCase();
+        java.time.LocalDate today = java.time.LocalDate.now();
+        List<Drive> drives;
+        switch (s) {
+            case "ACTIVE" -> {
+                drives = new java.util.ArrayList<>(adminDriveRepository.findActiveWithBranches(today));
+                // Soonest deadline first: what needs attention now.
+                drives.sort(java.util.Comparator.comparing(Drive::getLastDate).thenComparing(Drive::getId));
+            }
+            case "CLOSED" -> {
+                drives = new java.util.ArrayList<>(adminDriveRepository.findClosedWithBranches(today));
+                drives.sort(java.util.Comparator.comparing(Drive::getLastDate).reversed().thenComparing(Drive::getId));
+            }
+            case "ALL" -> {
+                drives = new java.util.ArrayList<>(adminDriveRepository.findAllWithBranches());
+                drives.sort(java.util.Comparator.comparing(Drive::getLastDate).reversed().thenComparing(Drive::getId));
+            }
+            default -> throw new IllegalArgumentException("status must be ACTIVE, CLOSED or ALL");
+        }
         List<Object[]> countRows = adminDriveRepository.findAllDrivesWithCounts();
 
         Map<Long, long[]> countsMap = new HashMap<>();

@@ -45,6 +45,20 @@ public interface AdminDriveRepository extends JpaRepository<Drive, Long> {
             """)
     List<Object[]> findAllDrivesWithCounts();
 
+    /*
+     * Drive lists for Drive Management, with branch rows fetched in the same query
+     * (avoids one lazy query per drive). "Active" = deadline today or later, the same
+     * rule the Drive Management page uses for its Active / Closed labels.
+     */
+    @Query("SELECT DISTINCT d FROM Drive d LEFT JOIN FETCH d.eligibilityRows WHERE d.lastDate >= :today")
+    List<Drive> findActiveWithBranches(@Param("today") java.time.LocalDate today);
+
+    @Query("SELECT DISTINCT d FROM Drive d LEFT JOIN FETCH d.eligibilityRows WHERE d.lastDate < :today")
+    List<Drive> findClosedWithBranches(@Param("today") java.time.LocalDate today);
+
+    @Query("SELECT DISTINCT d FROM Drive d LEFT JOIN FETCH d.eligibilityRows")
+    List<Drive> findAllWithBranches();
+
     /**
      * Application counts for a single drive.
      * Returns single Object[]:

@@ -46,3 +46,40 @@ azure.ad.client-secret=YOUR_CLIENT_SECRET
 
 # ── egovernance credentials (Graph / OBO token exchange) ──────────────────────
 trident.egovernance.client_id=YOUR_EGOVERNANCE_CLIENT_ID
+
+# ── Student profile: file storage ─────────────────────────────────────────────
+# Only "local" is implemented. Changing the provider does NOT move existing files:
+# copy every stored key to the new provider before switching.
+app.storage.provider=local
+# Private folder outside the web root; never served as static content. Back it up.
+app.storage.local.base-dir=./uploads
+
+# Upload limits (checked by content, not by file name)
+spring.servlet.multipart.max-file-size=6MB
+spring.servlet.multipart.max-request-size=7MB
+app.documents.max-pdf-size=5MB
+app.documents.max-photo-size=2MB
+app.documents.max-certificates=20
+
+# Retention / deletion policy - PENDING APPROVAL by the placement office.
+# Defaults: resume can be replaced but not deleted; certificates and photo can be deleted.
+app.documents.student-can-delete-resume=false
+app.documents.student-can-delete-certificates=true
+app.documents.student-can-delete-photo=true
+# true = remove the stored file when a document is deleted or replaced (the database row is kept
+# with DELETED_AT set). false = keep old files until an approved retention job removes them.
+app.documents.purge-file-on-delete=true
+
+# Profile
+app.profile.max-skills=30
+app.profile.cgpa-refresh-cooldown=PT5M
+app.profile.cgpa-refresh-timeout=PT45S
+
+# ── Placed Students ───────────────────────────────────────────────────────────
+# PENDING APPROVAL by the placement office. true = the TPO must verify an uploaded offer letter
+# before marking the accepted offer as verified. Offer documents also follow
+# app.documents.max-pdf-size and app.documents.purge-file-on-delete.
+app.placement.require-verified-offer-letter=true
+# PENDING APPROVAL by the placement office. true = students can accept/decline an offer the TPO has
+# released to them and upload their offer letter. false = view only; the TPO enters both.
+app.placement.student-self-service=true

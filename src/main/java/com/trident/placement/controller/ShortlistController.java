@@ -169,6 +169,30 @@ public class ShortlistController {
         return ResponseEntity.ok(ApiResponse.ok(msg, result));
     }
 
+    // ── Final Result ──────────────────────────────────────────────────────────
+
+    /**
+     * POST /api/{admin|tpo}/drives/{driveId}/shortlist/final-result
+     *
+     * Records the final result for one or more applications.
+     * Body: { result: SELECTED | NOT_SELECTED | RESET, applicationIds[], remarks?, notify }
+     * SELECTED is refused for an application unless every elimination round is PASSED.
+     */
+    @PostMapping("/final-result")
+    public ResponseEntity<ApiResponse<BulkShortlistResult>> recordFinalResult(
+            @PathVariable Long driveId,
+            @Valid @RequestBody com.trident.placement.dto.admin.FinalResultRequest request,
+            @AuthenticationPrincipal Jwt jwt) {
+
+        String email = resolveEmail(jwt);
+        log.info("finalResult: driveId={} result={} count={} by={}",
+            driveId, request.getResult(), request.getApplicationIds().size(), email);
+
+        BulkShortlistResult result = shortlistService.recordFinalResult(driveId, request, email);
+        String msg = "Final result recorded: " + result.getUpdated() + " updated, " + result.getFailed() + " failed";
+        return ResponseEntity.ok(ApiResponse.ok(msg, result));
+    }
+
     // ── 7. Bulk Notify ────────────────────────────────────────────────────────
 
     /**

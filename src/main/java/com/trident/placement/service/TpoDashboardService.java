@@ -58,6 +58,40 @@ public class TpoDashboardService {
     private static final String BATCH_STUDENT = "JOIN STUDENT s ON s.REGDNO = ap.regdno AND s.DEGREE_YOP = :yop";
 
     /** One row per drive relevant to the batch, newest first, with batch-scoped counts. */
+    /**
+     * The newest drives across all batches (same column layout as DRIVE_OVERVIEW_SQL),
+     * with counts over each drive's full applicant pool. Used by the "Recent placement drives" card.
+     * ROWNUM over an ordered subquery, because the college database does not support FETCH FIRST.
+     */
+    private static final String RECENT_DRIVES_SQL = """
+            SELECT * FROM (
+            SELECT d.ID, d.COMPANY_NAME, d.JOB_ROLE, d.DRIVE_TYPE, d.LPA_PACKAGE, d.STATUS, d.LAST_DATE,
+                   d.CREATED_AT, d.PASSOUT_YEAR,
+                   CASE WHEN EXISTS (SELECT 1 FROM DRIVE_JD j WHERE j.DRIVE_ID = d.ID) THEN 1 ELSE 0 END AS has_jd,
+                   CASE WHEN NVL(el.assigned, 0) > 0 THEN 1 ELSE 0 END AS any_assigned,
+                   NVL(el.assigned, 0) AS assigned_cnt, 0 AS not_applied_cnt,
+                   NVL(bc.apps, 0) AS apps_cnt, NVL(bc.shortlisted, 0) AS shortlisted_cnt,
+                   NVL(bc.selected, 0) AS selected_cnt, NVL(bc.rejected, 0) AS rejected_cnt,
+                   0 AS undecided_cnt, 0 AS pending_cnt
+            FROM DRIVES d
+            LEFT JOIN (
+                SELECT ap.drive_id AS drive_id,
+                       COUNT(*) AS apps,
+                       SUM(CASE WHEN ap.status = 'SHORTLISTED' THEN 1 ELSE 0 END) AS shortlisted,
+                       SUM(CASE WHEN ap.status = 'APPROVED' THEN 1 ELSE 0 END) AS selected,
+                       SUM(CASE WHEN ap.status = 'REJECTED' THEN 1 ELSE 0 END) AS rejected
+                FROM applications ap
+                GROUP BY ap.drive_id
+            ) bc ON bc.drive_id = d.ID
+            LEFT JOIN (
+                SELECT ed.drive_id AS drive_id, COUNT(*) AS assigned
+                FROM eligible_drives ed
+                GROUP BY ed.drive_id
+            ) el ON el.drive_id = d.ID
+            ORDER BY d.CREATED_AT DESC NULLS LAST, d.ID DESC
+            ) WHERE ROWNUM <= :max
+            """;
+
     private static final String DRIVE_OVERVIEW_SQL = """
             SELECT d.ID, d.COMPANY_NAME, d.JOB_ROLE, d.DRIVE_TYPE, d.LPA_PACKAGE, d.STATUS, d.LAST_DATE,
                    d.CREATED_AT, d.PASSOUT_YEAR,
@@ -263,8 +297,12 @@ public class TpoDashboardService {
 
         int max = clamp(limit, RECENT_DRIVES_DEFAULT, RECENT_DRIVES_MAX);
         LocalDate today = LocalDate.now();
-        for (DriveRow d : driveOverview(yop)) {
-            if (out.getDrives().size() >= max) break;
+        // Newest drives regardless of batch: a batch filter here hid the latest drives whenever
+        // they targeted another batch. Each row carries its own drivePassoutYear.
+        Map<String, Object> rp = new LinkedHashMap<>();
+        rp.put("max", max);
+        for (Object[] r : rows(RECENT_DRIVES_SQL, rp)) {
+            DriveRow d = toDriveRow(r);
             out.getDrives().add(RecentDrive.builder()
                     .driveId(d.id)
                     .company(d.company)
@@ -441,29 +479,33 @@ public class TpoDashboardService {
         p.put("yop", yop);
         List<DriveRow> out = new ArrayList<>();
         for (Object[] r : rows(DRIVE_OVERVIEW_SQL, p)) {
-            DriveRow d = new DriveRow();
-            d.id = num(r[0]);
-            d.company = str(r[1]);
-            d.role = str(r[2]);
-            d.driveType = str(r[3]);
-            d.lpa = r[4] == null ? null : ((Number) r[4]).doubleValue();
-            d.status = str(r[5]);
-            d.lastDate = toDate(r[6]);
-            d.createdAt = toDateTime(r[7]);
-            d.passoutYear = r[8] == null ? null : num(r[8]);
-            d.hasJd = num(r[9]) > 0;
-            d.anyAssigned = num(r[10]) > 0;
-            d.assigned = num(r[11]);
-            d.notApplied = num(r[12]);
-            d.apps = num(r[13]);
-            d.shortlisted = num(r[14]);
-            d.selected = num(r[15]);
-            d.rejected = num(r[16]);
-            d.undecided = num(r[17]);
-            d.pendingRounds = num(r[18]);
-            out.add(d);
+            out.add(toDriveRow(r));
         }
         return out;
+    }
+
+    private static DriveRow toDriveRow(Object[] r) {
+        DriveRow d = new DriveRow();
+        d.id = num(r[0]);
+        d.company = str(r[1]);
+        d.role = str(r[2]);
+        d.driveType = str(r[3]);
+        d.lpa = r[4] == null ? null : ((Number) r[4]).doubleValue();
+        d.status = str(r[5]);
+        d.lastDate = toDate(r[6]);
+        d.createdAt = toDateTime(r[7]);
+        d.passoutYear = r[8] == null ? null : num(r[8]);
+        d.hasJd = num(r[9]) > 0;
+        d.anyAssigned = num(r[10]) > 0;
+        d.assigned = num(r[11]);
+        d.notApplied = num(r[12]);
+        d.apps = num(r[13]);
+        d.shortlisted = num(r[14]);
+        d.selected = num(r[15]);
+        d.rejected = num(r[16]);
+        d.undecided = num(r[17]);
+        d.pendingRounds = num(r[18]);
+        return d;
     }
 
     // ══════════════════════════════════════════════════════════════════════════

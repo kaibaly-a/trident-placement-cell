@@ -16,6 +16,7 @@ import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import com.trident.placement.enums.ApplicationStatus;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -31,6 +32,7 @@ public class ShortlistServiceImpl implements ShortlistService {
     private final StudentRepository              studentRepository;
     private final DriveJDRepository              driveJDRepository;
     private final AdminRepository                adminRepository;
+    private final com.trident.placement.service.placement.OfferGuard offerGuard;
 
     private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ofPattern("dd-MM-yyyy");
     private static final int MAX_BULK_SIZE = 1000;
@@ -87,8 +89,7 @@ public class ShortlistServiceImpl implements ShortlistService {
         Set<String> regdnos = pageSlice.stream()
             .map(Application::getRegdno)
             .collect(Collectors.toSet());
-        Map<String, Student> studentMap = studentRepository.findAll().stream()
-            .filter(s -> regdnos.contains(s.getRegdno()))
+        Map<String, Student> studentMap = studentRepository.findAllById(regdnos).stream()
             .collect(Collectors.toMap(Student::getRegdno, s -> s, (a, b) -> a));
 
         // Build per-student row — pre-populate all available rounds with null
@@ -110,6 +111,9 @@ public class ShortlistServiceImpl implements ShortlistService {
                 .branch(student != null ? student.getBranchCode() : "")
                 .appliedDate(app.getAppliedDate() != null ? app.getAppliedDate().format(DATE_FMT) : "")
                 .roundStatus(roundStatus)
+                .applicationStatus(app.getStatus() != null ? app.getStatus().name() : ApplicationStatus.APPLIED.name())
+                .readyForSelection(!FinalResultRules.isFinal(app.getStatus())
+                    && FinalResultRules.allRoundsPassed(availableRounds, roundStatus))
                 .build();
         }).collect(Collectors.toList());
 
@@ -134,6 +138,7 @@ public class ShortlistServiceImpl implements ShortlistService {
                                                  String updatedByEmail) {
         Drive drive = findDriveOrThrow(driveId);
         Application application = findApplicationOrThrow(applicationId);
+        ensureRoundsEditable(application);
 
         // Validate round name
         String roundName = req.getRoundName().trim().toUpperCase().replace(" ", "_");
@@ -209,6 +214,7 @@ public class ShortlistServiceImpl implements ShortlistService {
                 if (!application.getDrive().getId().equals(driveId)) {
                     throw new RuntimeException("Application " + appId + " does not belong to drive " + driveId);
                 }
+                ensureRoundsEditable(application);
 
                 RoundShortlist record = roundShortlistRepository
                     .findByApplicationIdAndRound(appId, roundName)
@@ -354,12 +360,30 @@ public class ShortlistServiceImpl implements ShortlistService {
                 .build());
         }
 
+        // Final result counts
+        Map<Long, Map<String, String>> roundsByApp = new HashMap<>();
+        for (RoundShortlist rs : roundShortlistRepository.findByDriveId(driveId)) {
+            roundsByApp.computeIfAbsent(rs.getApplication().getId(), k -> new HashMap<>())
+                .put(rs.getRound(), rs.getStatus().name());
+        }
+        long selected = 0, notSelected = 0, ready = 0, inProgress = 0;
+        for (Application app : applicationRepository.findByDriveId(driveId)) {
+            if (app.getStatus() == ApplicationStatus.APPROVED) selected++;
+            else if (app.getStatus() == ApplicationStatus.REJECTED) notSelected++;
+            else if (FinalResultRules.allRoundsPassed(availableRounds, roundsByApp.getOrDefault(app.getId(), Map.of()))) ready++;
+            else inProgress++;
+        }
+
         return ShortlistSummaryResponse.builder()
             .driveId(driveId)
             .companyName(drive.getCompanyName())
             .totalApplications(totalApps)
             .availableRounds(availableRounds)
             .byRound(byRound)
+            .finalResult(ShortlistSummaryResponse.FinalStats.builder()
+                .selected(selected).notSelected(notSelected)
+                .readyForSelection(ready).inProgress(inProgress)
+                .build())
             .build();
     }
 
@@ -388,8 +412,7 @@ public class ShortlistServiceImpl implements ShortlistService {
         Set<String> regdnos = records.stream()
             .map(rs -> rs.getApplication().getRegdno())
             .collect(Collectors.toSet());
-        Map<String, Student> studentMap = studentRepository.findAll().stream()
-            .filter(s -> regdnos.contains(s.getRegdno()))
+        Map<String, Student> studentMap = studentRepository.findAllById(regdnos).stream()
             .collect(Collectors.toMap(Student::getRegdno, s -> s, (a, b) -> a));
 
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
@@ -461,7 +484,99 @@ public class ShortlistServiceImpl implements ShortlistService {
      * Creates an in-app notification record.
      * Returns true if notification was created, false if duplicate (already notified).
      */
+    @Override
+    @Transactional
+    public BulkShortlistResult recordFinalResult(Long driveId,
+                                                 com.trident.placement.dto.admin.FinalResultRequest req,
+                                                 String updatedByEmail) {
+        findDriveOrThrow(driveId);
+        if (req.getApplicationIds().size() > MAX_BULK_SIZE) {
+            throw new IllegalArgumentException("Final result limited to " + MAX_BULK_SIZE + " records per request.");
+        }
+        String result = req.getResult() == null ? "" : req.getResult().trim().toUpperCase();
+        if (!List.of("SELECTED", "NOT_SELECTED", "RESET").contains(result)) {
+            throw new IllegalArgumentException("result must be SELECTED, NOT_SELECTED or RESET");
+        }
+        List<String> rounds = getAvailableRounds(driveId);
+
+        int updated = 0, failed = 0, notifSent = 0, notifFailed = 0;
+        List<BulkShortlistResult.FailedRecord> failedRecords = new ArrayList<>();
+
+        for (Long appId : new LinkedHashSet<>(req.getApplicationIds())) {
+            try {
+                Application app = applicationRepository.findById(appId)
+                    .orElseThrow(() -> new RuntimeException("Application not found: " + appId));
+                if (!app.getDrive().getId().equals(driveId)) {
+                    throw new RuntimeException("Application " + appId + " does not belong to drive " + driveId);
+                }
+                Map<String, String> statusByRound = new HashMap<>();
+                for (RoundShortlist rs : roundShortlistRepository.findByApplicationId(appId)) {
+                    statusByRound.put(rs.getRound(), rs.getStatus().name());
+                }
+                ApplicationStatus before = app.getStatus();
+                ApplicationStatus after;
+                switch (result) {
+                    case "SELECTED" -> {
+                        List<String> open = FinalResultRules.roundsNotPassed(rounds, statusByRound);
+                        if (!open.isEmpty()) {
+                            throw new RuntimeException("Not all rounds are passed (" + String.join(", ", open) + ")");
+                        }
+                        after = ApplicationStatus.APPROVED;
+                    }
+                    case "NOT_SELECTED" -> after = ApplicationStatus.REJECTED;
+                    default -> after = FinalResultRules.isFinal(before)
+                        ? FinalResultRules.statusAfterReset(statusByRound) : before;
+                }
+                if (after != before) {
+                    offerGuard.beforeStatusChange(appId, before, after);
+                    app.setStatus(after);
+                    applicationRepository.save(app);
+                }
+                updated++;
+                log.info("Final result: drive={} app={} {} -> {} ({}) by={} remarks={}",
+                    driveId, appId, before, after, result, updatedByEmail, req.getRemarks());
+
+                if (req.isNotify() && !"RESET".equals(result)) {
+                    boolean sent = sendInAppNotification(app, FinalResultRules.FINAL_ROUND,
+                        "SELECTED".equals(result) ? ShortlistStatus.PASSED : ShortlistStatus.FAILED);
+                    if (sent) notifSent++; else notifFailed++;
+                }
+            } catch (Exception e) {
+                failed++;
+                failedRecords.add(BulkShortlistResult.FailedRecord.builder()
+                    .applicationId(appId).reason(e.getMessage()).build());
+            }
+        }
+
+        return BulkShortlistResult.builder()
+            .success(failed == 0)
+            .updated(updated)
+            .failed(failed)
+            .notificationsSent(notifSent)
+            .notificationsFailed(notifFailed)
+            .failedRecords(failedRecords)
+            .build();
+    }
+
+    /** Round results of a finalized application cannot change until its final result is reset. */
+    private void ensureRoundsEditable(Application application) {
+        if (FinalResultRules.isFinal(application.getStatus())) {
+            throw new IllegalStateException("A final result ("
+                + (application.getStatus() == ApplicationStatus.APPROVED ? "Selected" : "Not selected")
+                + ") is already recorded for this student. Reset the final result before changing round results.");
+        }
+    }
+
     private boolean sendInAppNotification(Application application, String round, ShortlistStatus status) {
+        // A student who is told they cleared a round is "Shortlisted" in their tracker.
+        // Status only moves when the student is notified, so results are never shown early.
+        if (status == ShortlistStatus.PASSED
+                && !FinalResultRules.FINAL_ROUND.equals(round)
+                && application.getStatus() == ApplicationStatus.APPLIED) {
+            application.setStatus(ApplicationStatus.SHORTLISTED);
+            applicationRepository.save(application);
+            log.info("Application {} moved APPLIED -> SHORTLISTED (notified PASSED in {})", application.getId(), round);
+        }
         // Idempotency: don't double-notify
         if (notificationRepository.existsByApplicationIdAndRoundAndStatus(
                 application.getId(), round, status)) {

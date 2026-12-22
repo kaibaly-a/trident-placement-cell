@@ -33,4 +33,15 @@ public class AsyncConfig {
         executor.initialize();
         return executor;
     }
+
+    @Bean(name = "bputRefreshExecutor")
+    public Executor bputRefreshExecutor() {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(5);
+        executor.setMaxPoolSize(5);
+        executor.setQueueCapacity(3000);
+        executor.setThreadNamePrefix("bput-refresh-");
+        executor.initialize();
+        return executor;
+    }
 }

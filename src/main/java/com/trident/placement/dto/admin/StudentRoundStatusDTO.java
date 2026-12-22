@@ -27,4 +27,10 @@ public class StudentRoundStatusDTO {
      * Example: { "APTI": "PASSED", "DSA": "PENDING", "TECHNICAL": null }
      */
     private Map<String, String> roundStatus;
+
+    /** Overall application status: APPLIED | SHORTLISTED | APPROVED | REJECTED. */
+    private String applicationStatus;
+
+    /** Every elimination round is PASSED and no final result has been recorded yet. */
+    private boolean readyForSelection;
 }

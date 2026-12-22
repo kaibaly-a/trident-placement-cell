@@ -10,6 +10,9 @@ import java.util.List;
 
 public interface AdminDriveService {
     List<AdminDriveResponse> getAllDrivesWithCounts();
+
+    /** status: ACTIVE (deadline today or later), CLOSED (deadline passed) or ALL. */
+    List<AdminDriveResponse> getDrivesWithCounts(String status);
     AdminDriveResponse getDriveById(Long id);
     AdminDriveResponse createDrive(DriveCreateRequest request);
     AdminDriveResponse updateDrive(Long id, DriveUpdateRequest request);

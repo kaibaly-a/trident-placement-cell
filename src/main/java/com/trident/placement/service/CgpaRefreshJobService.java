@@ -5,8 +5,8 @@ import com.trident.placement.dto.tpo.StudentMgmtDtos.CgpaJob;
 import com.trident.placement.dto.tpo.StudentMgmtDtos.CgpaRefreshRequest;
 import com.trident.placement.entity.Student;
 import com.trident.placement.repository.StudentRepository;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
@@ -18,9 +18,10 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 
 /**
  * Scoped, observable CGPA refresh for the TPO portal.
@@ -30,13 +31,12 @@ import java.util.UUID;
  * (optionally one branch of it). There is intentionally no "everyone" option.
  *
  * It reuses the existing BPUT integration (CgpaEligibilityService.fetchCgpaForStudent /
- * storeCgpa). Only one job runs at a time so BPUT is never hit by parallel bulk jobs.
+ * storeCgpa). One job runs at a time, with a bounded number of parallel BPUT requests.
  *
  * Job history is kept in memory (last {@value #MAX_JOBS_KEPT} jobs) and is lost when the server
  * restarts. The durable per-student "last refreshed" time is student_cgpa.updated_at.
  */
 @Service
-@RequiredArgsConstructor
 @Slf4j
 public class CgpaRefreshJobService {
 
@@ -46,6 +46,16 @@ public class CgpaRefreshJobService {
 
     private final StudentRepository studentRepository;
     private final CgpaEligibilityService cgpaEligibilityService;
+    private final Executor bputRefreshExecutor;
+
+    public CgpaRefreshJobService(
+            StudentRepository studentRepository,
+            CgpaEligibilityService cgpaEligibilityService,
+            @Qualifier("bputRefreshExecutor") Executor bputRefreshExecutor) {
+        this.studentRepository = studentRepository;
+        this.cgpaEligibilityService = cgpaEligibilityService;
+        this.bputRefreshExecutor = bputRefreshExecutor;
+    }
 
     private static class Job {
         String id;
@@ -55,6 +65,7 @@ public class CgpaRefreshJobService {
         LocalDateTime finishedAt;
         boolean running = true;
         List<String> regdnos = new ArrayList<>();
+        List<Student> students = new ArrayList<>();
         int processed;
         int success;
         int failed;
@@ -109,7 +120,8 @@ public class CgpaRefreshJobService {
         job.scopeLabel = label;
         job.requestedBy = requestedBy;
         job.startedAt = LocalDateTime.now();
-        for (Student s : students) job.regdnos.add(s.getRegdno());
+        for (Student student : students) job.regdnos.add(student.getRegdno());
+        job.students.addAll(students);
 
         jobs.put(job.id, job);
         while (jobs.size() > MAX_JOBS_KEPT) {
@@ -132,45 +144,50 @@ public class CgpaRefreshJobService {
         if (job == null) return;
 
         try {
-            for (String regdno : job.regdnos) {
-                String failure = null;
-                try {
-                    Optional<Student> opt = studentRepository.findById(regdno);
-                    if (opt.isEmpty()) {
-                        failure = "Student not found";
-                    } else if (opt.get().getDob() == null || opt.get().getDob().isBlank()) {
-                        failure = "No date of birth on record";
-                    } else {
-                        BigDecimal cgpa = cgpaEligibilityService.fetchCgpaForStudent(opt.get());
-                        if (cgpa == null) {
-                            failure = "BPUT returned no result";
-                        } else {
-                            cgpaEligibilityService.storeCgpa(regdno, cgpa);
-                        }
-                    }
-                } catch (Exception ex) {
-                    failure = "Error: " + (ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage());
-                }
-
-                synchronized (this) {
-                    job.processed++;
-                    if (failure == null) {
-                        job.success++;
-                    } else {
-                        job.failed++;
-                        if (job.failures.size() < MAX_FAILURES_KEPT) {
-                            job.failures.add(CgpaFailure.builder().regdno(regdno).reason(failure).build());
-                        }
-                    }
-                }
-            }
+            CompletableFuture<?>[] refreshes = job.students.stream()
+                    .map(student -> CompletableFuture.runAsync(
+                            () -> refreshStudent(job, student), bputRefreshExecutor))
+                    .toArray(CompletableFuture[]::new);
+            CompletableFuture.allOf(refreshes).join();
         } finally {
+            job.students.clear();
             synchronized (this) {
                 job.running = false;
                 job.finishedAt = LocalDateTime.now();
             }
             log.info("CGPA refresh job {} finished: {} ok, {} failed of {}",
                     job.id, job.success, job.failed, job.regdnos.size());
+        }
+    }
+
+    private void refreshStudent(Job job, Student student) {
+        String regdno = student.getRegdno();
+        String failure = null;
+        try {
+            if (student.getDob() == null || student.getDob().isBlank()) {
+                failure = "No date of birth on record";
+            } else {
+                BigDecimal cgpa = cgpaEligibilityService.fetchCgpaForStudent(student);
+                if (cgpa == null) {
+                    failure = "BPUT returned no result";
+                } else {
+                    cgpaEligibilityService.storeCgpa(regdno, cgpa);
+                }
+            }
+        } catch (Exception ex) {
+            failure = "Error: " + (ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage());
+        }
+
+        synchronized (this) {
+            job.processed++;
+            if (failure == null) {
+                job.success++;
+            } else {
+                job.failed++;
+                if (job.failures.size() < MAX_FAILURES_KEPT) {
+                    job.failures.add(CgpaFailure.builder().regdno(regdno).reason(failure).build());
+                }
+            }
         }
     }
 

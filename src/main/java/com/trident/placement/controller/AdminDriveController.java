@@ -47,8 +47,10 @@ public class AdminDriveController {
     private final com.trident.placement.service.AdminApplicationService adminApplicationService;
 
     @GetMapping
-    public ResponseEntity<ApiResponse<List<AdminDriveResponse>>> getAllDrives() {
-        List<AdminDriveResponse> drives = adminDriveService.getAllDrivesWithCounts();
+    public ResponseEntity<ApiResponse<List<AdminDriveResponse>>> getAllDrives(
+            @org.springframework.web.bind.annotation.RequestParam(value = "status", required = false) String status) {
+        // No parameter = all drives (unchanged behaviour for existing callers).
+        List<AdminDriveResponse> drives = adminDriveService.getDrivesWithCounts(status);
         return ResponseEntity.ok(ApiResponse.ok(drives));
     }
 

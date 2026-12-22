@@ -5,7 +5,6 @@ import com.trident.placement.entity.Student;
 import com.trident.placement.repository.StudentRepository;
 import com.trident.placement.service.ShortlistService;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -14,7 +13,6 @@ import org.springframework.web.bind.annotation.*;
 @RestController
 @RequestMapping("/api/student/notifications")
 @RequiredArgsConstructor
-@Slf4j
 public class StudentNotificationController {
 
     private final ShortlistService shortlistService;
@@ -37,7 +35,6 @@ public class StudentNotificationController {
         }
 
         final String finalEmail = email;
-        log.debug("Fetching notifications for student: {}", finalEmail);
 
         Student student = studentRepository.findByMsUserPrincipalName(finalEmail)
                 .or(() -> studentRepository.findByEmail(finalEmail))
