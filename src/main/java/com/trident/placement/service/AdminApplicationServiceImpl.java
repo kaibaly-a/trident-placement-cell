@@ -27,6 +27,7 @@ public class AdminApplicationServiceImpl implements AdminApplicationService {
 
     private final AdminApplicationRepository adminApplicationRepository;
     private final StudentRepository studentRepository;
+    private final com.trident.placement.service.placement.OfferGuard offerGuard;
 
     private static final DateTimeFormatter DATE_FMT =
             DateTimeFormatter.ofPattern("dd-MM-yyyy");
@@ -92,6 +93,7 @@ public class AdminApplicationServiceImpl implements AdminApplicationService {
         ApplicationStatus newStatus = parseStatus(request.getStatus());
         ApplicationStatus oldStatus = app.getStatus();
 
+        offerGuard.beforeStatusChange(applicationId, oldStatus, newStatus);
         app.setStatus(newStatus);
         Application updated = adminApplicationRepository.save(app);
 

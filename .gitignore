@@ -36,3 +36,8 @@ build/
 src/main/resources/application.properties
 src/main/resources/application-*.properties
 *.properties.local
+
+### Student uploads (never commit uploaded documents) ###
+uploads/
+/uploads/
+**/uploads/students/

@@ -28,6 +28,18 @@ public class ShortlistSummaryResponse {
      */
     private Map<String, RoundStats> byRound;
 
+    /** Final result counts across all applications of the drive. */
+    private FinalStats finalResult;
+
+    @Data
+    @Builder
+    public static class FinalStats {
+        private long selected;           // APPROVED
+        private long notSelected;        // REJECTED
+        private long readyForSelection;  // all rounds PASSED, no final result yet
+        private long inProgress;         // everything else
+    }
+
     @Data
     @Builder
     public static class RoundStats {
