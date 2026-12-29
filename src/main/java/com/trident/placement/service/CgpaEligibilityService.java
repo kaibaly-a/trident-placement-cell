@@ -1,18 +1,19 @@
 package com.trident.placement.service;
 
 import com.trident.placement.entity.Drive;
-import com.trident.placement.entity.DriveEligibility;
 import com.trident.placement.entity.EligibleDrive;
 import com.trident.placement.entity.Student;
 import com.trident.placement.entity.StudentCareer;
 import com.trident.placement.entity.StudentCgpa;
 import com.trident.placement.repository.EligibleDriveRepository;
 import com.trident.placement.repository.AdminDriveRepository;
-import com.trident.placement.repository.DriveEligibilityRepository;
 import com.trident.placement.repository.StudentCareerRepository;
 import com.trident.placement.repository.StudentCgpaRepository;
 import com.trident.placement.repository.StudentRepository;
-import com.trident.placement.util.BranchCodeUtils;
+import com.trident.placement.service.bput.BputCgpaService;
+import com.trident.placement.service.bput.BputException;
+import com.trident.placement.service.eligibility.EligibilityMatcher;
+import com.trident.placement.service.eligibility.EligibilityRules;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -27,8 +28,9 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.math.BigDecimal;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -54,10 +56,10 @@ public class CgpaEligibilityService {
     private final StudentRepository studentRepository;
     private final StudentCgpaRepository studentCgpaRepository;
     private final StudentCareerRepository studentCareerRepository;
+    private final EligibilityMatcher eligibilityMatcher;
     private final EligibleDriveRepository eligibleDriveRepository;
-    private final DriveEligibilityRepository driveEligibilityRepository;
     private final AdminDriveRepository adminDriveRepository;
-    private final BputResultService bputResultService;
+    private final BputCgpaService bputCgpaService;
     private final SessionCalculator sessionCalculator;
 
     // ── DTO returned by getStoredCgpaInfo() ──────────────────────────────────
@@ -71,6 +73,9 @@ public class CgpaEligibilityService {
         private String lastFetchedAt;  // "23-03-2026 14:30" or "Never"
         private boolean hasCgpa;
     }
+
+    /** So many students in a row without an answer from BPUT mean that its website is down. */
+    static final int STOP_AFTER = 5;
 
     private static final DateTimeFormatter DT_FMT = DateTimeFormatter.ofPattern("dd-MM-yyyy HH:mm");
 
@@ -95,6 +100,7 @@ public class CgpaEligibilityService {
         int success = 0;
         int failed  = 0;
         int skipped = 0;
+        int unavailable = 0;
 
         for (Student student : allStudents) {
             if (student.getRegdno() == null || student.getRegdno().isBlank()) {
@@ -102,13 +108,18 @@ public class CgpaEligibilityService {
                 continue;
             }
 
-            BigDecimal cgpa = fetchFromBput(student);
-
-            if (cgpa != null) {
-                storeCgpa(student.getRegdno(), cgpa);
+            try {
+                storeCgpa(student.getRegdno(), fetchCgpaForStudent(student));
                 success++;
-            } else {
+                unavailable = 0;
+            } catch (Exception e) {
+                log.warn("CGPA of {} not refreshed: {}", student.getRegdno(), e.getMessage());
                 failed++;
+                unavailable = e instanceof BputException b && b.isUnavailable() ? unavailable + 1 : 0;
+                if (unavailable == STOP_AFTER) {
+                    log.error("CGPA refresh stopped: the BPUT results website is not responding");
+                    break;
+                }
             }
         }
 
@@ -125,13 +136,12 @@ public class CgpaEligibilityService {
         Student student = studentRepository.findById(regdno)
                 .orElseThrow(() -> new RuntimeException("Student not found: " + regdno));
 
-        BigDecimal cgpa = fetchFromBput(student);
-
-        if (cgpa != null) {
+        try {
+            BigDecimal cgpa = fetchCgpaForStudent(student);
             storeCgpa(regdno, cgpa);
             log.info("CGPA refreshed for {}: {}", regdno, cgpa);
-        } else {
-            log.warn("Could not fetch CGPA for {} from BPUT", regdno);
+        } catch (BputException e) {
+            log.warn("CGPA of {} not refreshed: {}", regdno, e.getMessage());
         }
     }
 
@@ -176,152 +186,73 @@ public class CgpaEligibilityService {
     }
 
     /**
-     * Core eligibility assignment logic.
-     *
-     * Iterates every DRIVE_ELIGIBILITY row (one per branch/course/year combo),
-     * finds all matching students by CGPA + branch + course + passoutYear,
-     * and inserts an ELIGIBLE_DRIVES row for each — WITH branchCode stored.
-     *
-     * FIX: EligibleDrive.builder() now includes .branchCode(branchCode).
-     * Previously branchCode was never stored, so the dashboard query's
-     * WHERE e.branchCode = :branchCode filter never matched anything,
-     * causing ALL drives to show for ALL students regardless of branch.
+     * Records in ELIGIBLE_DRIVES every student who satisfies EligibilityRules and has a stored CGPA
+     * of at least the drive's minimum.
      */
     private void assignEligibleStudentsInternal(Drive drive) {
-        log.info("Assigning eligibility for drive: {} (id={}, minCgpa={}) — 4th-year students (2021+ batch) only",
-                drive.getCompanyName(), drive.getId(), drive.getMinimumCgpa());
-
-        // Load all eligibility rules (branch + course + year) for this drive
-        List<DriveEligibility> eligibilityRows = driveEligibilityRepository.findByDriveId(drive.getId());
-
-        if (eligibilityRows.isEmpty()) {
-            log.warn("Drive id={} has no eligibility rows in DRIVE_ELIGIBILITY — no students will be marked eligible. "
-                    + "Admin must select at least one branch when creating/updating the drive.",
-                    drive.getId());
+        List<EligibilityMatcher.Match> matches = eligibilityMatcher.findMatching(drive);
+        if (matches.isEmpty()) {
+            log.warn("Drive id={}: no student matches its eligible programs, year and marks", drive.getId());
             return;
         }
 
-        int totalEligible = 0;
+        Map<String, BigDecimal> cgpa = new HashMap<>();
+        List<String> regdnos = matches.stream().map(m -> m.student().getRegdno()).toList();
+        for (int i = 0; i < regdnos.size(); i += 900) {   // Oracle: at most 1000 values per IN list
+            studentCgpaRepository.findByRegdnoIn(regdnos.subList(i, Math.min(i + 900, regdnos.size())))
+                    .forEach(c -> cgpa.put(c.getRegdno(), c.getCgpa()));
+        }
+        Set<String> assigned = eligibleDriveRepository.findByDriveId(drive.getId()).stream()
+                .map(EligibleDrive::getRegdno).collect(Collectors.toSet());
+
         List<EligibleDrive> toInsert = new ArrayList<>();
-
-        // Tracks regdno values already queued in this run — prevents duplicate
-        // inserts when a student matches more than one eligibility row.
-        Set<String> alreadyAdded = new HashSet<>();
-
-        for (DriveEligibility eligRow : eligibilityRows) {
-
-            // ── Resolve effective criteria for this row ───────────────────────
-            String branchCode  = eligRow.getBranchCode().trim().toUpperCase();
-            String course      = eligRow.getCourse()      != null ? eligRow.getCourse()      : drive.getEligibleCourse();
-            Long   passoutYear = eligRow.getPassoutYear() != null ? eligRow.getPassoutYear() : drive.getPassoutYear();
-
-            log.debug("Processing eligibility row: branch={}, course={}, passout_year={}",
-                    branchCode, course, passoutYear);
-
-            // ── Query students matching this row ──────────────────────────────
-            Set<String> branchSet = new HashSet<>();
-            branchSet.add(branchCode);
-
-            List<Student> eligibleStudents;
-            if (course == null || passoutYear == null) {
-                log.debug("Course or PassoutYear is null — querying by branch + CGPA only for branch: {}", branchCode);
-                eligibleStudents = studentRepository.findEligibleStudentsForDriveWithBranches(
-                        drive.getMinimumCgpa(),
-                        branchSet);
-            } else {
-                log.debug("Course and PassoutYear provided — querying by branch + course + year + CGPA");
-                eligibleStudents = studentRepository.findEligibleStudentsWithCourseAndYop(
-                        drive.getMinimumCgpa(),
-                        course,
-                        passoutYear,
-                        branchSet);
-            }
-
-            log.debug("Eligibility row (branch={}, course={}, year={}) matched {} students",
-                    branchCode, course, passoutYear, eligibleStudents.size());
-
-            // ── Build EligibleDrive records ───────────────────────────────────
-            for (Student student : eligibleStudents) {
-                if (student.getRegdno() == null || student.getRegdno().isBlank()) {
-                    continue;
-                }
-
-                String regdno = student.getRegdno();
-
-                // Skip if already queued in this batch OR already in DB
-                if (alreadyAdded.contains(regdno)
-                        || eligibleDriveRepository.existsByRegdnoAndDriveId(regdno, drive.getId())) {
-                    continue;
-                }
-
-                // ── FIX: .branchCode(branchCode) was missing in the original code ──
-                // Without this, ELIGIBLE_DRIVES.BRANCH_CODE was always NULL, so the
-                // dashboard query "WHERE e.branchCode = :branchCode" never matched,
-                // and every student saw every drive regardless of their branch.
-                toInsert.add(EligibleDrive.builder()
-                        .regdno(regdno)
-                        .drive(drive)
-                        .branchCode(branchCode)   // ← THE CRITICAL FIX
-                        .build());
-
-                alreadyAdded.add(regdno);
-                totalEligible++;
-            }
+        for (EligibilityMatcher.Match m : matches) {
+            Student s = m.student();
+            BigDecimal score = cgpa.get(s.getRegdno());
+            if (assigned.contains(s.getRegdno()) || score == null
+                    || (drive.getMinimumCgpa() != null && score.compareTo(drive.getMinimumCgpa()) < 0)) continue;
+            // Old rows without a batch keep the "third year or later" safeguard they always had.
+            if (!EligibilityRules.checksYear(m.row(), drive) && !admittedThreeYearsAgo(s)) continue;
+            toInsert.add(EligibleDrive.builder()
+                    .regdno(s.getRegdno())
+                    .drive(drive)
+                    .branchCode(s.getBranchCode() == null ? "" : s.getBranchCode().trim().toUpperCase(java.util.Locale.ROOT))
+                    .build());
         }
+        if (!toInsert.isEmpty()) saveEligibleDrivesBatch(toInsert);
 
-        if (!toInsert.isEmpty()) {
-            saveEligibleDrivesBatch(toInsert);
+        log.info("Drive {} eligibility done: {} matched, {} newly assigned", drive.getId(), matches.size(), toInsert.size());
+    }
+
+    /** False when the admission year is missing or not a number. */
+    static boolean admittedThreeYearsAgo(Student s) {
+        try {
+            return java.time.LocalDate.now().getYear() - Integer.parseInt(s.getAdmissionYear().trim()) >= 3;
+        } catch (NumberFormatException | NullPointerException e) {
+            return false;
         }
-
-        log.info("Drive {} eligibility done — eligible 4th-year students inserted: {}",
-                drive.getId(), totalEligible);
     }
 
     // ── 3. STUDENT DASHBOARD — fetch eligible drives ──────────────────────────
 
     /**
-     * Returns all OPEN drives a student is eligible for.
-     *
-     * Filters by:
-     *   1. Branch       — student's branchCode must match drive's DRIVE_ELIGIBILITY rows
-     *   2. Career marks — student's 10th / 12th / diploma / graduation % must meet
-     *                     the drive's minimum thresholds (null threshold = no requirement)
-     *
-     * Career marks are read from STUDENT_CAREER table.
-     * If a student has no career record, marks are treated as null —
-     * they will only see drives that have no career marks requirements set.
-     *
-     * Zero values (0.0) in STUDENT_CAREER are treated as "not applicable"
-     * (e.g. diploma=0 means the student did not pursue a diploma — not filtered on).
+     * OPEN drives the student satisfies (EligibilityRules), plus any they were already assigned to,
+     * so an assignment made earlier is never lost.
      */
     @Transactional(readOnly = true)
-public List<Drive> getEligibleDrivesForStudent(String regdno) {
-    Student student = studentRepository.findById(regdno)
-            .orElseThrow(() -> new RuntimeException("Student not found: " + regdno));
+    public List<Drive> getEligibleDrivesForStudent(String regdno) {
+        Student student = studentRepository.findById(regdno)
+                .orElseThrow(() -> new RuntimeException("Student not found: " + regdno));
+        StudentCareer career = studentCareerRepository.findByRegdno(regdno).orElse(null);
+        Set<Long> assigned = eligibleDriveRepository.findEligibleDrivesForStudent(regdno).stream()
+                .map(e -> e.getDrive().getId()).collect(Collectors.toSet());
 
-    String branchCode = student.getBranchCode() != null
-            ? student.getBranchCode().trim().toUpperCase()
-            : "";
-
-    // Fetch career marks
-    StudentCareer career = studentCareerRepository.findByRegdno(regdno).orElse(null);
-
-    BigDecimal tenth      = resolveCareerMark(career != null ? career.getTenthPercentage()      : null);
-    BigDecimal twelfth    = resolveCareerMark(career != null ? career.getTwelvthPercentage()     : null);
-    BigDecimal diploma    = resolveCareerMark(career != null ? career.getDiplomaPercentage()     : null);
-    BigDecimal graduation = resolveCareerMark(career != null ? career.getGraduationPercentage()  : null);
-
-    // ── CRITICAL DEBUG LOG — check what values are actually being passed ──
-    log.info("ELIGIBILITY CHECK | student={} | branch={} | 10th={} | 12th={} | diploma={} | graduation={}",
-            regdno, branchCode, tenth, twelfth, diploma, graduation);
-
-    return adminDriveRepository.findOpenDrivesByBranchAndCareerMarks(
-            branchCode, tenth, twelfth, diploma, graduation);
-}
-
-private BigDecimal resolveCareerMark(BigDecimal value) {
-    return (value == null || value.compareTo(BigDecimal.ZERO) <= 0) ? null : value;
-}
+        return adminDriveRepository.findOpenWithEligibility().stream()
+                .filter(d -> assigned.contains(d.getId())
+                        || (EligibilityRules.matchingRow(student, d.getEligibilityRows(), d).isPresent()
+                            && EligibilityRules.meetsMarks(career, d)))
+                .toList();
+    }
 
     // ── 4. ADMIN VIEW ─────────────────────────────────────────────────────────
 
@@ -353,29 +284,16 @@ private BigDecimal resolveCareerMark(BigDecimal value) {
     // ── Private helpers ───────────────────────────────────────────────────────
 
     /**
-     * Public entry point to the same BPUT lookup used by the bulk refresh.
-     * Used by the TPO scoped-refresh job (CgpaRefreshJobService). Returns null on failure.
+     * Calculates the student's CGPA from their BPUT results now. Nothing is saved.
+     *
+     * @throws BputException when there is no complete result; its message says why
      */
     public BigDecimal fetchCgpaForStudent(Student student) {
-        return fetchFromBput(student);
-    }
-
-    /**
-     * Calls BputResultService to fetch and calculate CGPA for a student.
-     * Returns null if BPUT has no data or the call fails.
-     */
-    private BigDecimal fetchFromBput(Student student) {
-        String dob          = sessionCalculator.normalizeDob(student.getDob());
-        String startSession = sessionCalculator.calculateStartSession(student.getAdmissionYear());
-        String endSession   = sessionCalculator.calculateEndSession(student.getAdmissionYear());
-
-        if (dob == null) {
-            log.warn("No DOB for student {} — cannot fetch BPUT results", student.getRegdno());
-            return null;
-        }
-
-        return bputResultService.fetchAndCalculateCgpa(
-                student.getRegdno(), dob, startSession, endSession);
+        String dob = sessionCalculator.normalizeDob(student.getDob());
+        if (dob == null) throw BputException.student("The date of birth is missing or not readable in the college record.");
+        Integer admitted = sessionCalculator.admissionYear(student.getAdmissionYear());
+        if (admitted == null) throw BputException.student("The admission year is missing or not readable in the college record.");
+        return bputCgpaService.cgpa(student.getRegdno().trim(), dob, admitted);
     }
 
     /**

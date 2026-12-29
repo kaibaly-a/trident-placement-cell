@@ -3,81 +3,22 @@ package com.trident.placement.service;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
-/**
- * Calculates BPUT academic session strings from a student's admission year.
- *
- * BPUT session format:
- *   Odd-(YYYY-YY)   → first semester of academic year (Jul-Dec)
- *   Even-(YYYY-YY)  → second semester of academic year (Jan-Jun)
- *
- * Example for admissionYear = "2021":
- *   startSession = "Odd-(2021-22)"   ← first semester of first year
- *   endSession   = "Even-(2024-25)"  ← last semester of final year (4 years later)
- *
- * A 4-year B.Tech has 8 semesters:
- *   Year 1: Odd-(2021-22), Even-(2021-22)
- *   Year 2: Odd-(2022-23), Even-(2022-23)
- *   Year 3: Odd-(2023-24), Even-(2023-24)
- *   Year 4: Odd-(2024-25), Even-(2024-25)
- */
+/** Reads a student's date of birth and admission year from the ERP in the form BPUT needs. */
 @Component
 @Slf4j
 public class SessionCalculator {
 
-    /**
-     * Calculates the start session (first semester) from admission year.
-     *
-     * @param admissionYear e.g. "2021"
-     * @return e.g. "Odd-(2021-22)"
-     */
-    public String calculateStartSession(String admissionYear) {
-        if (admissionYear == null || admissionYear.isBlank()) {
-            log.warn("Admission year is null/blank — using fallback session");
-            return "Odd-(2021-22)";
-        }
-
-        try {
-            int year = Integer.parseInt(admissionYear.trim());
-            int nextYear = year + 1;
-            // Format: Odd-(YYYY-YY) where YY = last 2 digits of next year
-            return String.format("Odd-(%d-%02d)", year, nextYear % 100);
-        } catch (NumberFormatException e) {
-            log.warn("Could not parse admission year '{}' — using fallback", admissionYear);
-            return "Odd-(2021-22)";
-        }
-    }
-
-    /**
-     * Calculates the end session (last semester of final year) from admission year.
-     * Assumes 4-year B.Tech program (8 semesters).
-     *
-     * @param admissionYear e.g. "2021"
-     * @return e.g. "Even-(2024-25)"
-     */
-    public String calculateEndSession(String admissionYear) {
-        if (admissionYear == null || admissionYear.isBlank()) {
-            log.warn("Admission year is null/blank — using fallback session");
-            return "Even-(2024-25)";
-        }
-
-        try {
-            int year = Integer.parseInt(admissionYear.trim());
-            // Final year = admissionYear + 3 (0-indexed: year 1, 2, 3, 4)
-            int finalYear     = year + 3;
-            int finalYearNext = finalYear + 1;
-            // Format: Even-(YYYY-YY)
-            return String.format("Even-(%d-%02d)", finalYear, finalYearNext % 100);
-        } catch (NumberFormatException e) {
-            log.warn("Could not parse admission year '{}' — using fallback", admissionYear);
-            return "Even-(2024-25)";
-        }
+    /** Null when it is missing or not a year. */
+    public Integer admissionYear(String value) {
+        if (value == null || !value.trim().matches("(19|20)\\d{2}")) return null;
+        return Integer.valueOf(value.trim());
     }
 
     /**
      * Converts DOB from Oracle format (DD-MON-YY or DD/MM/YYYY) to YYYY-MM-DD.
      * BPUT API requires YYYY-MM-DD format.
      *
-     * Handles common Oracle date string formats.
+     * Handles common Oracle date string formats. Null when it is missing or in another format.
      */
     public String normalizeDob(String dob) {
         if (dob == null || dob.isBlank()) return null;
@@ -114,8 +55,8 @@ public class SessionCalculator {
             return year + "-" + month + "-" + day;
         }
 
-        log.warn("Unknown DOB format '{}' — returning as-is", dob);
-        return dob;
+        log.warn("A date of birth is in an unknown format");
+        return null;
     }
 
     private String monthToNumber(String mon) {

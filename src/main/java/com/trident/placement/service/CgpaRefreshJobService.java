@@ -5,6 +5,7 @@ import com.trident.placement.dto.tpo.StudentMgmtDtos.CgpaJob;
 import com.trident.placement.dto.tpo.StudentMgmtDtos.CgpaRefreshRequest;
 import com.trident.placement.entity.Student;
 import com.trident.placement.repository.StudentRepository;
+import com.trident.placement.service.bput.BputException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.scheduling.annotation.Async;
@@ -22,6 +23,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Scoped, observable CGPA refresh for the TPO portal.
@@ -70,6 +72,8 @@ public class CgpaRefreshJobService {
         int success;
         int failed;
         List<CgpaFailure> failures = new ArrayList<>();
+        /** Students in a row for whom the BPUT website did not answer. */
+        final AtomicInteger unavailable = new AtomicInteger();
     }
 
     private final Map<String, Job> jobs = new LinkedHashMap<>();
@@ -164,18 +168,20 @@ public class CgpaRefreshJobService {
         String regdno = student.getRegdno();
         String failure = null;
         try {
-            if (student.getDob() == null || student.getDob().isBlank()) {
-                failure = "No date of birth on record";
+            if (job.unavailable.get() >= CgpaEligibilityService.STOP_AFTER) {
+                failure = "Not tried: the BPUT results website stopped responding.";
             } else {
                 BigDecimal cgpa = cgpaEligibilityService.fetchCgpaForStudent(student);
-                if (cgpa == null) {
-                    failure = "BPUT returned no result";
-                } else {
-                    cgpaEligibilityService.storeCgpa(regdno, cgpa);
-                }
+                cgpaEligibilityService.storeCgpa(regdno, cgpa);
+                job.unavailable.set(0);
             }
+        } catch (BputException ex) {
+            failure = ex.getMessage();
+            if (ex.isUnavailable()) job.unavailable.incrementAndGet();
+            else job.unavailable.set(0);
         } catch (Exception ex) {
-            failure = "Error: " + (ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage());
+            log.error("CGPA refresh of {} failed", regdno, ex);
+            failure = "The CGPA could not be saved.";
         }
 
         synchronized (this) {

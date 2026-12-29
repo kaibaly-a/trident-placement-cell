@@ -18,7 +18,10 @@ import java.util.Set;
  *
  *  Placed     the portal's existing rule: the student has an APPROVED application.
  *  Final      the student's ACCEPTED offer; at most one per student.
- *  Confirmed  the final offer after the TPO has verified it. Joining is tracked only from here.
+ *  Confirmed  the final offer once its offer letter is verified. Joining is tracked only from here.
+ *
+ * Three separate facts, each with its own actor: the student accepts or declines, the TPO verifies
+ * the offer letter, and the TPO records joining. None of them implies another.
  */
 public final class OfferRules {
 
@@ -30,9 +33,9 @@ public final class OfferRules {
     private static final BigDecimal MAX_CTC = new BigDecimal("999.99");
 
     private static final Map<OfferStatus, Set<OfferStatus>> OFFER = Map.of(
-            OfferStatus.RECEIVED, EnumSet.of(OfferStatus.PENDING_RESPONSE, OfferStatus.ACCEPTED, OfferStatus.DECLINED, OfferStatus.WITHDRAWN),
+            OfferStatus.RECEIVED, EnumSet.of(OfferStatus.PENDING_RESPONSE, OfferStatus.WITHDRAWN),
             OfferStatus.PENDING_RESPONSE, EnumSet.of(OfferStatus.ACCEPTED, OfferStatus.DECLINED, OfferStatus.WITHDRAWN),
-            OfferStatus.ACCEPTED, EnumSet.of(OfferStatus.PENDING_RESPONSE, OfferStatus.DECLINED, OfferStatus.WITHDRAWN),
+            OfferStatus.ACCEPTED, EnumSet.of(OfferStatus.PENDING_RESPONSE, OfferStatus.WITHDRAWN),
             OfferStatus.DECLINED, EnumSet.of(OfferStatus.PENDING_RESPONSE),
             OfferStatus.WITHDRAWN, EnumSet.of(OfferStatus.PENDING_RESPONSE));
 
@@ -45,10 +48,19 @@ public final class OfferRules {
     private OfferRules() {
     }
 
-    /** Offer statuses this offer can move to now. A joined student's offer is locked. */
-    public static List<OfferStatus> nextOfferStatuses(PlacementOffer o) {
+    /** Accepting and declining belong to the student; staff can only send, reopen or withdraw an offer. */
+    public static boolean isStudentDecision(OfferStatus s) {
+        return s == OfferStatus.ACCEPTED || s == OfferStatus.DECLINED;
+    }
+
+    public static boolean canMove(OfferStatus from, OfferStatus to) {
+        return OFFER.get(from).contains(to);
+    }
+
+    /** Offer statuses the placement office can set now. A joined student's offer is locked. */
+    public static List<OfferStatus> nextStaffStatuses(PlacementOffer o) {
         if (o == null || o.getJoiningStatus() == JoiningStatus.JOINED) return List.of();
-        return List.copyOf(OFFER.get(o.getOfferStatus()));
+        return OFFER.get(o.getOfferStatus()).stream().filter(s -> !isStudentDecision(s)).toList();
     }
 
     /** Joining statuses this offer can move to now; none until the offer is confirmed. */

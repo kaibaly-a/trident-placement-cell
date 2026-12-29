@@ -19,6 +19,8 @@ public class EligibleStudentPreviewDTO {
 
     private String regdno;
     private String name;
+    /** TAT / TACT, or null when the ERP does not identify it. */
+    private String institution;
     private String branchCode;
     private String course;
     private Long   degreeYop;

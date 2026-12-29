@@ -118,7 +118,6 @@ public final class PlacementDtos {
         private List<OtherOffer> otherOffers;
         private List<String> employmentTypes;
         private long maxFileBytes;
-        private boolean offerLetterRequired;
     }
 
     @Data
@@ -152,9 +151,21 @@ public final class PlacementDtos {
         private String verifiedBy;
         private String updatedAt;
         private String updatedBy;
-        /** Moves the server will accept now; the page only offers these. */
+        /** The student's current answer; null while undecided */
+        private OfferDecision decision;
+        /** Moves the server will accept from staff now; the page only offers these. */
         private List<NextStatus> nextOfferStatuses;
         private List<NextStatus> nextJoiningStatuses;
+    }
+
+    @Data
+    @Builder
+    public static class OfferDecision {
+        private String at;
+        private String by;
+        /** false = entered by the placement office, before only students could decide */
+        private boolean byStudent;
+        private String reason;
     }
 
     @Data
@@ -216,13 +227,12 @@ public final class PlacementDtos {
         private BigDecimal annualCtc;
         private LocalDate selectionDate;
         private LocalDate offerReleaseDate;
-        private LocalDate responseDate;
         private LocalDate expectedJoiningDate;
         private LocalDate followUpDate;
         private String notes;
     }
 
-    /** date = response date (accept / decline), actual joining date (joined) or new expected date (delayed). */
+    /** date = actual joining date (joined) or new expected date (delayed). */
     @Data
     @NoArgsConstructor
     @AllArgsConstructor
@@ -238,18 +248,8 @@ public final class PlacementDtos {
     @NoArgsConstructor
     @AllArgsConstructor
     @Builder
-    public static class VerifyOfferRequest {
-        private Long version;
-        private Boolean verified;
-        private String reason;
-    }
-
-    @Data
-    @NoArgsConstructor
-    @AllArgsConstructor
-    @Builder
     public static class VerifyDocumentRequest {
-        /** VERIFIED | REJECTED */
+        /** VERIFIED | REJECTED | PENDING (undo, offer letter only) */
         private String status;
         private String note;
     }

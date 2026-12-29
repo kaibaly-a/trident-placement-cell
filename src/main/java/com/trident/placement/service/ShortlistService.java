@@ -66,9 +66,4 @@ public interface ShortlistService {
      * Names are normalised: "Aptitude Test" → "APTITUDE_TEST".
      */
     List<String> getAvailableRounds(Long driveId);
-
-    /**
-     * Returns a paginated list of notifications for a specific student
-     */
-    com.trident.placement.dto.student.StudentNotificationResponse getStudentNotifications(String regdno, int page, int pageSize);
 }

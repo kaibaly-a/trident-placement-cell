@@ -26,6 +26,8 @@ import com.trident.placement.repository.RoundShortlistRepository;
 import com.trident.placement.repository.StudentCareerRepository;
 import com.trident.placement.repository.StudentCgpaRepository;
 import com.trident.placement.repository.StudentRepository;
+import com.trident.placement.service.eligibility.EligibilityMatcher;
+import com.trident.placement.service.eligibility.EligibilityRules;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -66,6 +68,8 @@ public class TpoStudentActionService {
     private final EligibleDriveRepository eligibleDriveRepository;
     private final DriveEligibilityRepository driveEligibilityRepository;
     private final AdminDriveRepository adminDriveRepository;
+    private final EligibilityMatcher eligibilityMatcher;
+    private final com.trident.placement.service.student.StudentNotificationService notifications;
 
     // ══════════════════════════════════════════════════════════════════════════
     // Profile
@@ -170,7 +174,7 @@ public class TpoStudentActionService {
         String branch = s.getBranchCode() == null ? "" : s.getBranchCode().trim().toUpperCase(Locale.ROOT);
         Set<Long> seen = new HashSet<>();
         LocalDate today = LocalDate.now();
-        for (EligibleDrive ed : eligibleDriveRepository.findEligibleDrivesForStudent(regdno, branch)) {
+        for (EligibleDrive ed : eligibleDriveRepository.findEligibleDrivesForStudent(regdno)) {
             Drive d = ed.getDrive();
             if (d == null || !seen.add(d.getId())) continue;
             if (d.getLastDate() != null && d.getLastDate().isBefore(today)) continue;
@@ -254,6 +258,8 @@ public class TpoStudentActionService {
             cgpaByRegdno.put(c.getRegdno(), c.getCgpa());
         }
 
+        Map<String, StudentCareer> careers = eligibilityMatcher.careersOf(ids);
+
         BigDecimal minCgpa = drive.getMinimumCgpa();
 
         List<EligibleDrive> toInsert = new ArrayList<>();
@@ -281,8 +287,12 @@ public class TpoStudentActionService {
                     continue;
                 }
             }
-            if (!rules.isEmpty() && !matchesAnyRule(s, rules, drive)) {
-                skipped.add(skip(regdno, "Branch, course or batch is not eligible for this drive"));
+            if (!rules.isEmpty() && EligibilityRules.matchingRow(s, rules, drive).isEmpty()) {
+                skipped.add(skip(regdno, "Institution, branch, course or batch is not eligible for this drive"));
+                continue;
+            }
+            if (!EligibilityRules.meetsMarks(careers.get(regdno), drive)) {
+                skipped.add(skip(regdno, "10th, 12th, diploma or graduation marks are missing or below the drive's minimum"));
                 continue;
             }
 
@@ -293,7 +303,10 @@ public class TpoStudentActionService {
                     .build());
         }
 
-        if (!toInsert.isEmpty()) eligibleDriveRepository.saveAll(toInsert);
+        if (!toInsert.isEmpty()) {
+            eligibleDriveRepository.saveAll(toInsert);
+            notifications.driveAvailable(drive.getId(), toInsert.stream().map(EligibleDrive::getRegdno).toList());
+        }
 
         log.info("Assigned {} of {} students to drive {} ({})",
                 toInsert.size(), ids.size(), drive.getId(), drive.getCompanyName());
@@ -308,31 +321,6 @@ public class TpoStudentActionService {
     }
 
     // ── helpers ───────────────────────────────────────────────────────────────
-
-    private boolean matchesAnyRule(Student s, List<DriveEligibility> rules, Drive drive) {
-        String branch = s.getBranchCode() == null ? "" : s.getBranchCode().trim().toUpperCase(Locale.ROOT);
-        for (DriveEligibility r : rules) {
-            if (r.getBranchCode() == null
-                    || !r.getBranchCode().trim().toUpperCase(Locale.ROOT).equals(branch)) {
-                continue;
-            }
-            String course = r.getCourse() != null ? r.getCourse() : drive.getEligibleCourse();
-            if (course != null && !normCourse(course).equals(normCourse(s.getCourse()))) continue;
-
-            Long yop = r.getPassoutYear() != null ? r.getPassoutYear() : drive.getPassoutYear();
-            if (yop != null && !yop.equals(s.getDegreeYop())) continue;
-
-            return true;
-        }
-        return false;
-    }
-
-    private static String normCourse(String c) {
-        if (c == null) return "";
-        String v = c.trim().toLowerCase(Locale.ROOT);
-        while (v.endsWith(".")) v = v.substring(0, v.length() - 1);
-        return v.trim();
-    }
 
     private static AssignSkip skip(String regdno, String reason) {
         return AssignSkip.builder().regdno(regdno).reason(reason).build();

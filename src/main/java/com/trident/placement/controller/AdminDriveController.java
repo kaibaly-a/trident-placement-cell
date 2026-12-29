@@ -4,10 +4,13 @@ import com.trident.placement.dto.ApiResponse;
 import com.trident.placement.dto.admin.AdminDriveResponse;
 import com.trident.placement.dto.admin.DriveCreateRequest;
 import com.trident.placement.dto.admin.DriveUpdateRequest;
+import com.trident.placement.dto.admin.EligibilityDtos;
 import com.trident.placement.repository.AdminDriveRepository;
 import com.trident.placement.repository.EligibleDriveRepository;
 import com.trident.placement.service.AdminDriveService;
 import com.trident.placement.service.CgpaEligibilityService;
+import com.trident.placement.service.eligibility.ProgramCatalog;
+import com.trident.placement.service.placement.CurrentStaff;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -44,6 +47,8 @@ public class AdminDriveController {
     private final CgpaEligibilityService  cgpaEligibilityService;
     private final EligibleDriveRepository eligibleDriveRepository;
     private final AdminDriveRepository    adminDriveRepository;
+    private final com.trident.placement.repository.AdminRepository adminRepository;
+    private final CurrentStaff            currentStaff;
     private final com.trident.placement.service.AdminApplicationService adminApplicationService;
 
     @GetMapping
@@ -52,6 +57,20 @@ public class AdminDriveController {
         // No parameter = all drives (unchanged behaviour for existing callers).
         List<AdminDriveResponse> drives = adminDriveService.getDrivesWithCounts(status);
         return ResponseEntity.ok(ApiResponse.ok(drives));
+    }
+
+    /**
+     * GET .../drives/eligibility-options: institutions, program levels and branches a drive can be
+     * opened to, with the signed-in user's default institution (null when none is set).
+     */
+    @GetMapping("/eligibility-options")
+    public ResponseEntity<ApiResponse<EligibilityDtos.Options>> eligibilityOptions() {
+        String email = currentStaff.require();
+        return ResponseEntity.ok(ApiResponse.ok(EligibilityDtos.Options.builder()
+                .defaultInstitution(adminRepository.findByEmailIgnoreCase(email)
+                        .map(a -> a.getInstitution() == null ? null : a.getInstitution().name()).orElse(null))
+                .institutions(ProgramCatalog.options())
+                .build()));
     }
 
     @GetMapping("/{id}")

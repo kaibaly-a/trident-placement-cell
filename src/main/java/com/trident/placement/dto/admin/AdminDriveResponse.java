@@ -25,6 +25,7 @@ public class AdminDriveResponse {
     private BigDecimal lpaPackage;
     private BigDecimal minimumCgpa;
     private String lastDate; // formatted dd-MM-yyyy
+    private String driveDate; // formatted dd-MM-yyyy, null when not known
     private String description;
     private String status; // OPEN / CLOSED
     private long totalApplicants; // total applications for this drive
@@ -33,6 +34,9 @@ public class AdminDriveResponse {
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
     private java.util.List<String> branches;
+
+    /** Institution -> level -> branches. institution is null for drives saved in the old format. */
+    private java.util.List<EligibilityDtos.ProgramGroup> eligiblePrograms;
 
     private String eligibleCourse;
     private Long passoutYear;

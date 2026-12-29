@@ -73,7 +73,7 @@ public class PlacementOffer {
     @Column(name = "NOTES", length = 1000)
     private String notes;
 
-    /** Set when the TPO has verified the accepted offer. */
+    /** Copy of the offer letter's verification while the offer is accepted; see PlacementOfferService. */
     @Column(name = "VERIFIED_AT")
     private LocalDateTime verifiedAt;
 

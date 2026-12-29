@@ -5,6 +5,8 @@ import com.trident.placement.entity.PlacementOffer;
 import com.trident.placement.entity.PlacementOfferDocument;
 import com.trident.placement.entity.PlacementOfferDocument.Type;
 import com.trident.placement.entity.PlacementOfferDocument.Verification;
+import com.trident.placement.entity.StudentNotification;
+import com.trident.placement.enums.JoiningStatus;
 import com.trident.placement.enums.OfferStatus;
 import com.trident.placement.exception.ApiException;
 import com.trident.placement.repository.PlacementOfferDocumentRepository;
@@ -73,7 +75,7 @@ public class PlacementDocumentService {
         if (type == Type.JOINING_CONFIRMATION && offer.getOfferStatus() != OfferStatus.ACCEPTED) {
             throw ApiException.conflict("A joining confirmation can be added only for an accepted offer.");
         }
-        if (type == Type.OFFER_LETTER) ensureLetterChangeable(offer);
+        if (type == Type.OFFER_LETTER) ensureLetterChangeable(offer, null);
         ValidatedFile file = validator.validate(UploadValidator.Kind.PDF, content, originalName);
 
         String key = StorageKeys.forStudent(offer.getRegdno(), "offers", file.extension());
@@ -88,11 +90,11 @@ public class PlacementDocumentService {
         try {
             tx.executeWithoutResult(status -> {
                 placements.lock(offer);
-                if (type == Type.OFFER_LETTER) ensureLetterChangeable(offer);
                 documents.findFirstByOfferIdAndDocumentTypeAndDeletedAtIsNull(offer.getId(), type.name()).ifPresent(old -> {
                     if (byStudent && !studentCanReplace(old, actor)) {
                         throw ApiException.conflict("The placement office already has your offer letter. Contact them to change it.");
                     }
+                    if (type == Type.OFFER_LETTER) ensureLetterChangeable(offer, old);
                     old.setDeletedAt(LocalDateTime.now());
                     documents.saveAndFlush(old); // first, because only one current row per type is allowed
                     replacedKey[0] = old.getStorageKey();
@@ -115,6 +117,10 @@ public class PlacementDocumentService {
         if (replacedKey[0] != null && purgeFileOnDelete) deleteQuietly(replacedKey[0]);
     }
 
+    /**
+     * VERIFIED or REJECTED; for an offer letter also PENDING, which undoes a verification made by mistake.
+     * Verifying the letter is the only verification step: see PlacementOfferService.syncVerification.
+     */
     public void verify(Long applicationId, Long documentId, VerifyDocumentRequest r, String actor) {
         Verification to;
         try {
@@ -122,22 +128,46 @@ public class PlacementDocumentService {
         } catch (IllegalArgumentException e) {
             throw ApiException.badRequest("Choose Verified or Rejected.");
         }
-        if (to == Verification.PENDING) throw ApiException.badRequest("Choose Verified or Rejected.");
         String note = OfferRules.text(r.getNote(), "Note", OfferRules.MAX_REASON);
-        if (to == Verification.REJECTED && note == null) throw ApiException.badRequest("Enter why the document is rejected.");
+        if (to != Verification.VERIFIED && note == null) {
+            throw ApiException.badRequest(to == Verification.REJECTED ? "Enter why the document is rejected."
+                    : "Enter why the verification is undone.");
+        }
 
         tx.executeWithoutResult(status -> {
             PlacementOffer offer = placements.requireOffer(applicationId);
             placements.lock(offer);
             PlacementOfferDocument doc = require(offer, documentId);
-            if (to == Verification.REJECTED && doc.getDocumentType() == Type.OFFER_LETTER) ensureLetterChangeable(offer);
+            boolean letter = doc.getDocumentType() == Type.OFFER_LETTER;
             Verification from = doc.getVerificationStatus();
+            // Accepted before both steps were merged: the letter is verified but the offer is not marked yet.
+            boolean finishOld = letter && from == Verification.VERIFIED && offer.getVerifiedAt() == null
+                    && offer.getOfferStatus() == OfferStatus.ACCEPTED;
+            if (to == Verification.VERIFIED && from == Verification.VERIFIED && !finishOld) {
+                throw ApiException.conflict("This document is already verified.");
+            }
+            if (to == Verification.REJECTED && letter) ensureLetterChangeable(offer, doc);
+            if (to == Verification.PENDING) {
+                if (!letter || from != Verification.VERIFIED) throw ApiException.conflict("Only a verified offer letter can be undone.");
+                if (offer.getJoiningStatus() != JoiningStatus.PENDING) {
+                    throw ApiException.conflict("Set the joining status back to Pending before undoing the verification.");
+                }
+            }
             doc.setVerificationStatus(to);
-            doc.setVerificationNote(note);
-            doc.setVerifiedAt(LocalDateTime.now());
-            doc.setVerifiedBy(actor);
+            doc.setVerificationNote(to == Verification.PENDING ? null : note);
+            doc.setVerifiedAt(to == Verification.PENDING ? null : LocalDateTime.now());
+            doc.setVerifiedBy(to == Verification.PENDING ? null : actor);
             documents.saveAndFlush(doc);
-            audit.change(offer.getId(), "DOCUMENT_" + to.name(), doc.getDocumentType().name(), from, to, note, actor);
+            if (letter) placements.letterVerificationChanged(offer, doc, actor);
+            String action = to == Verification.PENDING ? "DOCUMENT_UNVERIFIED" : "DOCUMENT_" + to.name();
+            if (from == to) audit.event(offer.getId(), action, doc.getDocumentType().name(), note, actor);
+            else audit.change(offer.getId(), action, doc.getDocumentType().name(), from, to, note, actor);
+            // Only while the student has this offer in hand, and only when the outcome is new.
+            if (letter && from != to && to != Verification.PENDING
+                    && (offer.getOfferStatus() == OfferStatus.PENDING_RESPONSE || offer.getOfferStatus() == OfferStatus.ACCEPTED)) {
+                placements.notifyStudent(offer, to == Verification.VERIFIED
+                        ? StudentNotification.Type.LETTER_VERIFIED : StudentNotification.Type.LETTER_REJECTED);
+            }
         });
     }
 
@@ -148,7 +178,7 @@ public class PlacementDocumentService {
             PlacementOffer offer = placements.requireOffer(applicationId);
             placements.lock(offer);
             PlacementOfferDocument doc = require(offer, documentId);
-            if (doc.getDocumentType() == Type.OFFER_LETTER) ensureLetterChangeable(offer);
+            if (doc.getDocumentType() == Type.OFFER_LETTER) ensureLetterChangeable(offer, doc);
             doc.setDeletedAt(LocalDateTime.now());
             documents.saveAndFlush(doc);
             audit.change(offer.getId(), "DOCUMENT_REMOVED", doc.getDocumentType().name(), doc.getOriginalFileName(), null, reason, actor);
@@ -187,10 +217,10 @@ public class PlacementDocumentService {
 
     // ── helpers ──────────────────────────────────────────────────────────────
 
-    /** The letter is the evidence for a verified offer, so it cannot change underneath it. */
-    private static void ensureLetterChangeable(PlacementOffer offer) {
-        if (offer.getVerifiedAt() != null) {
-            throw ApiException.conflict("This offer is verified. Remove the verification before changing the offer letter.");
+    /** A verified letter cannot change underneath its verification, whether or not the student has accepted. */
+    private static void ensureLetterChangeable(PlacementOffer offer, PlacementOfferDocument letter) {
+        if (offer.getVerifiedAt() != null || (letter != null && letter.getVerificationStatus() == Verification.VERIFIED)) {
+            throw ApiException.conflict("The offer letter is verified. Undo the verification before changing it.");
         }
     }
 

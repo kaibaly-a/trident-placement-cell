@@ -4,7 +4,7 @@ import jakarta.persistence.*;
 import lombok.*;
 
 /**
- * One row per branch per drive.
+ * One row per institution + course + branch per drive.
  *
  * When an admin creates a drive with e.g. eligibleBranches=["CSE","ETC"],
  * two rows are inserted here:
@@ -36,6 +36,14 @@ public class DriveEligibility {
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "DRIVE_ID", nullable = false)
     private Drive drive;
+
+    /**
+     * Institution whose students this row covers. Null on drives created before institutions were
+     * recorded: such a row applies to any institution (see EligibilityRules).
+     */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "INSTITUTION", length = 10)
+    private com.trident.placement.enums.Institution institution;
 
     /**
      * Branch code eligible for this drive (e.g. "CSE", "ETC", "MECH").

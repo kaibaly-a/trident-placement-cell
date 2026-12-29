@@ -1,0 +1,22 @@
+{"properties": [
+  {
+    "name": "app.sms.enabled",
+    "type": "java.lang.String",
+    "description": "A description for 'app.sms.enabled'"
+  },
+  {
+    "name": "app.sms.only-regdnos",
+    "type": "java.lang.String",
+    "description": "A description for 'app.sms.only-regdnos'"
+  },
+  {
+    "name": "app.sms.provider",
+    "type": "java.lang.String",
+    "description": "A description for 'app.sms.provider'"
+  },
+  {
+    "name": "app.sms.max-per-second",
+    "type": "java.lang.String",
+    "description": "A description for 'app.sms.max-per-second'"
+  }
+]}

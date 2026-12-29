@@ -21,6 +21,7 @@ import com.trident.placement.repository.PlacementStudentSkillRepository;
 import com.trident.placement.repository.StudentCareerRepository;
 import com.trident.placement.repository.StudentCgpaRepository;
 import com.trident.placement.service.CgpaEligibilityService;
+import com.trident.placement.service.bput.BputException;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -290,7 +291,8 @@ public class StudentProfileService {
         }
         lastRefresh.put(regdno, now);
 
-        BigDecimal cgpa;
+        BigDecimal cgpa = null;
+        String problem = "No result could be fetched from BPUT right now.";
         Future<BigDecimal> f = bputPool.submit(() -> cgpaService.fetchCgpaForStudent(s));
         try {
             cgpa = f.get(refreshTimeout.toMillis(), TimeUnit.MILLISECONDS);
@@ -304,12 +306,12 @@ public class StudentProfileService {
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "CGPA refresh was interrupted.");
         } catch (Exception e) {
             log.warn("CGPA refresh failed for {}: {}", regdno, e.getMessage());
-            cgpa = null;
+            if (e.getCause() instanceof BputException b) problem = b.getMessage();
         }
 
         if (cgpa == null || cgpa.signum() <= 0 || cgpa.compareTo(BigDecimal.TEN) > 0) {
             return CgpaRefreshResult.builder().status("NO_RESULT")
-                    .message("No result could be fetched from BPUT right now. Your saved CGPA was not changed.").build();
+                    .message(problem + " Your saved CGPA was not changed.").build();
         }
         cgpaService.storeCgpa(regdno, cgpa);
         log.info("Student {} refreshed CGPA: {}", regdno, cgpa);

@@ -124,6 +124,14 @@ public interface RoundShortlistRepository extends JpaRepository<RoundShortlist, 
     @Query("DELETE FROM RoundShortlist rs WHERE rs.drive.id = :driveId")
     void deleteByDriveId(@Param("driveId") Long driveId);
 
+    /** Rounds taken out of a drive before any result was entered. */
+    @Modifying
+    @Query("""
+            DELETE FROM RoundShortlist rs WHERE rs.drive.id = :driveId AND rs.round IN :rounds
+              AND rs.status = com.trident.placement.enums.ShortlistStatus.PENDING
+            """)
+    void deletePendingByDriveIdAndRounds(@Param("driveId") Long driveId, @Param("rounds") java.util.Collection<String> rounds);
+
     // ── Distinct round names configured for a drive ───────────────────────────
 
     @Query("""

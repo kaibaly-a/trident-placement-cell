@@ -49,6 +49,11 @@ public class DriveUpdateRequest {
 
     private java.util.List<String> branches;
 
+    /** Replaces the drive's eligible programs when present. Not combinable with branches / eligibleCourse. */
+    @jakarta.validation.Valid
+    @Size(max = 200, message = "Too many eligible programs")
+    private java.util.List<EligibilityDtos.ProgramSelection> eligiblePrograms;
+
     // ── Career Marks Criteria ─────────────────────────────────────────────────
     // All optional. Null = no change to existing value.
 

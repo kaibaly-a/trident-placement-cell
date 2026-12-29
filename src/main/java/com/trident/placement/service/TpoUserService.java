@@ -3,6 +3,7 @@ package com.trident.placement.service;
 import com.trident.placement.dto.admin.TpoUserCreateRequest;
 import com.trident.placement.dto.admin.TpoUserResponse;
 import com.trident.placement.entity.Admin;
+import com.trident.placement.enums.Institution;
 import com.trident.placement.enums.Role;
 import com.trident.placement.repository.AdminRepository;
 import lombok.RequiredArgsConstructor;
@@ -51,6 +52,7 @@ public class TpoUserService {
                 .name(name)
                 .email(email)
                 .role(Role.TPO)
+                .institution(institution(request.getInstitution()))
                 .build());
 
         log.info("TPO account created: {}", email);
@@ -73,11 +75,27 @@ public class TpoUserService {
         return toResponse(saved);
     }
 
+    /** Sets the institution preselected on the TPO's drive form. Blank clears it. */
+    @Transactional
+    public TpoUserResponse setInstitution(Long id, String institution) {
+        Admin admin = adminRepository.findById(id)
+                .filter(a -> a.getRole() == Role.TPO)
+                .orElseThrow(() -> new IllegalArgumentException("TPO account not found: " + id));
+        admin.setInstitution(institution(institution));
+        return toResponse(adminRepository.save(admin));
+    }
+
+    private static Institution institution(String value) {
+        if (value == null || value.isBlank()) return null;
+        return Institution.parse(value).orElseThrow(() -> new IllegalArgumentException("Unknown institution: " + value));
+    }
+
     private TpoUserResponse toResponse(Admin a) {
         return TpoUserResponse.builder()
                 .id(a.getId())
                 .name(a.getName())
                 .email(a.getEmail())
+                .institution(a.getInstitution() == null ? null : a.getInstitution().name())
                 .active(a.isActive())
                 .createdAt(a.getCreatedAt() == null ? null : a.getCreatedAt().toString())
                 .updatedAt(a.getUpdatedAt() == null ? null : a.getUpdatedAt().toString())

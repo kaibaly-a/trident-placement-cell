@@ -64,6 +64,10 @@ public class DriveJDServiceImpl implements DriveJDService {
                                 ". Use POST /api/admin/drives/{id}/jd to create."));
 
         Drive drive = existing.getDrive();
+        // Replacing the steps of a published drive could disconnect round results; DriveEditService checks that.
+        if (drive.getStatus() != com.trident.placement.enums.DriveStatus.DRAFT) {
+            throw new IllegalStateException("This drive is already published. Use PUT /drives/{id}/edit to change it.");
+        }
 
         // Delete old steps first (bulk delete — faster than orphanRemoval on large
         // lists)
@@ -254,6 +258,7 @@ public class DriveJDServiceImpl implements DriveJDService {
                 .lpaPackage(drive.getLpaPackage())
                 .minimumCgpa(drive.getMinimumCgpa())
                 .lastDate(drive.getLastDate().format(DATE_FMT))
+                .driveDate(drive.getDriveDate() == null ? null : drive.getDriveDate().format(DATE_FMT))
                 .driveStatus(drive.getStatus().name())
                 // JD fields
                 .jobLocation(jd.getJobLocation())
@@ -266,6 +271,8 @@ public class DriveJDServiceImpl implements DriveJDService {
                 .backlogsAllowed(jd.getBacklogsAllowed())
                 .allowedBranches(pipeToList(jd.getAllowedBranches()))
                 .allowedCourses(pipeToList(jd.getAllowedCourses()))
+                .eligiblePrograms(com.trident.placement.service.eligibility.ProgramCatalog.describe(
+                        drive.getEligibilityRows(), drive.getEligibleCourse()))
                 .batch(jd.getBatch())
                 .aboutCompany(jd.getAboutCompany())
                 .website(jd.getWebsite())
@@ -292,6 +299,7 @@ public class DriveJDServiceImpl implements DriveJDService {
                 .lpaPackage(drive.getLpaPackage())
                 .minimumCgpa(drive.getMinimumCgpa())
                 .lastDate(drive.getLastDate().format(DATE_FMT))
+                .driveDate(drive.getDriveDate() == null ? null : drive.getDriveDate().format(DATE_FMT))
                 .driveStatus(drive.getStatus().name())
                 .jdExists(false)
                 .build();

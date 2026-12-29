@@ -45,6 +45,11 @@ public interface AdminDriveRepository extends JpaRepository<Drive, Long> {
             """)
     List<Object[]> findAllDrivesWithCounts();
 
+    /** Edits of one drive wait for each other. */
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT d FROM Drive d WHERE d.id = :id")
+    java.util.Optional<Drive> findLockedById(@Param("id") Long id);
+
     /*
      * Drive lists for Drive Management, with branch rows fetched in the same query
      * (avoids one lazy query per drive). "Active" = deadline today or later, the same
@@ -87,28 +92,19 @@ public interface AdminDriveRepository extends JpaRepository<Drive, Long> {
     List<Long> findAllIds();
 
     /**
-     * Returns all OPEN drives a student is eligible for by branch.
-     * Also filters by career marks criteria if set on the drive.
-     * Null criteria = no minimum required (student always passes that check).
-     *
-     * Called from CgpaEligibilityService.getEligibleDrivesForStudent().
+     * OPEN drives with their eligibility rows, nearest deadline first. Drives without rows are left
+     * out: nobody is eligible for them. EligibilityRules decides which ones fit a student.
      */
     @Query("""
         SELECT DISTINCT d FROM Drive d
-        JOIN d.eligibilityRows er
-        WHERE er.branchCode = :branchCode
-          AND d.status = com.trident.placement.enums.DriveStatus.OPEN
-          AND (:tenthPct      IS NULL OR d.minTenthPercent      IS NULL OR :tenthPct      >= d.minTenthPercent)
-          AND (:twelfthPct    IS NULL OR d.minTwelfthPercent    IS NULL OR :twelfthPct    >= d.minTwelfthPercent)
-          AND (:diplomaPct    IS NULL OR d.minDiplomaPercent    IS NULL OR :diplomaPct    >= d.minDiplomaPercent)
-          AND (:graduationPct IS NULL OR d.minGraduationPercent IS NULL OR :graduationPct >= d.minGraduationPercent)
+        JOIN FETCH d.eligibilityRows
+        WHERE d.status = com.trident.placement.enums.DriveStatus.OPEN
         ORDER BY d.lastDate ASC
         """)
-    List<Drive> findOpenDrivesByBranchAndCareerMarks(
-        @Param("branchCode")     String branchCode,
-        @Param("tenthPct")       BigDecimal tenthPct,
-        @Param("twelfthPct")     BigDecimal twelfthPct,
-        @Param("diplomaPct")     BigDecimal diplomaPct,
-        @Param("graduationPct")  BigDecimal graduationPct
-);
+    List<Drive> findOpenWithEligibility();
+
+    /** DRIVE_BRANCHES is no longer used, but its rows still block deleting drives created back then. */
+    @org.springframework.data.jpa.repository.Modifying
+    @Query(nativeQuery = true, value = "DELETE FROM DRIVE_BRANCHES WHERE DRIVE_ID = :driveId")
+    void deleteOldBranches(@Param("driveId") Long driveId);
 }

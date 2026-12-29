@@ -29,8 +29,7 @@ import java.nio.charset.StandardCharsets;
  * GET    /api/tpo/placements/export                                   -> CSV of all matching rows
  * GET    /api/tpo/placements/{applicationId}                          -> details, documents, history
  * PUT    /api/tpo/placements/{applicationId}                          -> record the offer / update details
- * POST   /api/tpo/placements/{applicationId}/offer-status
- * POST   /api/tpo/placements/{applicationId}/verification
+ * POST   /api/tpo/placements/{applicationId}/offer-status             -> send, reopen or withdraw (only students decide)
  * POST   /api/tpo/placements/{applicationId}/joining-status
  * POST   /api/tpo/placements/{applicationId}/documents                -> multipart: file, type
  * GET    /api/tpo/placements/{applicationId}/documents/{id}/download
@@ -84,13 +83,6 @@ public class TpoPlacementController {
                                                                     @RequestBody StatusRequest request) {
         placements.changeOfferStatus(applicationId, request, staff.require());
         return updated("Offer status updated", applicationId);
-    }
-
-    @PostMapping("/{applicationId}/verification")
-    public ResponseEntity<ApiResponse<PlacementDetail>> verification(@PathVariable Long applicationId,
-                                                                     @RequestBody VerifyOfferRequest request) {
-        placements.verifyOffer(applicationId, request, staff.require());
-        return updated(Boolean.TRUE.equals(request.getVerified()) ? "Offer verified" : "Verification removed", applicationId);
     }
 
     @PostMapping("/{applicationId}/joining-status")

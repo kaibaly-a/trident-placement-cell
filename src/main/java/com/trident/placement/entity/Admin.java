@@ -68,6 +68,11 @@ public class Admin {
     @Column(nullable = false, length = 20)
     private com.trident.placement.enums.Role role;
 
+    /** Default institution on the drive form. Null = none. Not an access restriction. */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "INSTITUTION", length = 10)
+    private com.trident.placement.enums.Institution institution;
+
     /**
      * Soft-disable an admin account without deleting it.
      */

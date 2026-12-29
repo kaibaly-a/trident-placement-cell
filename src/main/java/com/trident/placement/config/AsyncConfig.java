@@ -34,6 +34,18 @@ public class AsyncConfig {
         return executor;
     }
 
+    /** One thread, so that app.sms.max-per-second holds for all SMS together. */
+    @Bean(name = "smsTaskExecutor")
+    public Executor smsTaskExecutor() {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(1);
+        executor.setMaxPoolSize(1);
+        executor.setQueueCapacity(1000);
+        executor.setThreadNamePrefix("sms-");
+        executor.initialize();
+        return executor;
+    }
+
     @Bean(name = "bputRefreshExecutor")
     public Executor bputRefreshExecutor() {
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();

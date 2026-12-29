@@ -220,11 +220,14 @@ public class ShortlistController {
     // ── Private helpers ───────────────────────────────────────────────────────
 
     /**
-     * Extracts the admin's email from the Azure AD JWT.
-     * Falls back to "unknown" if the claim is missing.
+     * Email of the signed-in user. AzureJwtAuthFilter puts the email itself in the security context,
+     * so the Jwt parameter is normally null.
      */
     private String resolveEmail(Jwt jwt) {
-        if (jwt == null) return "unknown";
+        if (jwt == null) {
+            var auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+            return auth == null || auth.getName() == null ? "unknown" : auth.getName().toLowerCase();
+        }
         String email = jwt.getClaimAsString("preferred_username");
         if (email == null) {
             email = jwt.getClaimAsString("email");

@@ -68,6 +68,33 @@ class CgpaRefreshJobServiceTest {
         }
     }
 
+    @Test
+    void failuresKeepTheOldCgpaSayWhyAndStopWhenBputIsDown() {
+        StudentRepository studentRepository = mock(StudentRepository.class);
+        CgpaEligibilityService eligibilityService = mock(CgpaEligibilityService.class);
+        List<Student> students = java.util.stream.IntStream.range(0, 20).mapToObj(i -> student("REG-" + i)).toList();
+        when(studentRepository.findByDegreeYop(2026L)).thenReturn(students);
+        com.trident.placement.service.bput.BputException down = mock(com.trident.placement.service.bput.BputException.class);
+        when(down.isUnavailable()).thenReturn(true);
+        when(down.getMessage()).thenReturn("down");
+        when(eligibilityService.fetchCgpaForStudent(any(Student.class)))
+                .thenThrow(com.trident.placement.service.bput.BputException.student("no results")).thenThrow(down);
+
+        CgpaRefreshJobService service = new CgpaRefreshJobService(studentRepository, eligibilityService, Runnable::run);
+        CgpaRefreshRequest request = new CgpaRefreshRequest();
+        request.setPassoutYear(2026L);
+        String jobId = service.createJob(request, "test").getId();
+        service.runJob(jobId);
+
+        var job = service.getJob(jobId);
+        assertEquals(20, job.getFailed());
+        assertEquals("no results", job.getFailures().get(0).getReason());
+        assertEquals("down", job.getFailures().get(5).getReason());
+        assertTrue(job.getFailures().get(6).getReason().startsWith("Not tried"));
+        verify(eligibilityService, org.mockito.Mockito.times(6)).fetchCgpaForStudent(any(Student.class));
+        verify(eligibilityService, org.mockito.Mockito.never()).storeCgpa(any(), any());
+    }
+
     private static Student student(String regdno) {
         return Student.builder()
                 .regdno(regdno)

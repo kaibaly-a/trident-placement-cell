@@ -13,27 +13,17 @@ public interface EligibleDriveRepository extends JpaRepository<EligibleDrive, Lo
   // ── Student dashboard ─────────────────────────────────────────────────────
 
   /**
-   * Returns all OPEN drives a student is eligible for, filtered by their branch.
-   *
-   * Uses JPQL MEMBER OF to check if the student's branchCode is in the
-   * drive's allowed branches (DRIVE_BRANCHES table).
-   *
-   * Drives with an EMPTY branch list are open to ALL branches and are always
-   * included.
-   *
-   * JOIN FETCH loads the Drive eagerly — avoids N+1 when building DTOs.
+   * OPEN drives a student has been assigned to. Assignment already checked the drive's eligibility
+   * rule, so there is no second branch filter here.
    */
   @Query("""
             SELECT e FROM EligibleDrive e
             JOIN FETCH e.drive d
-            JOIN d.eligibilityRows er
             WHERE e.regdno = :regdno
-              AND er.branchCode = :branchCode
               AND d.status = com.trident.placement.enums.DriveStatus.OPEN
             ORDER BY d.lastDate ASC
             """)
-  List<EligibleDrive> findEligibleDrivesForStudent(@Param("regdno") String regdno,
-      @Param("branchCode") String branchCode);
+  List<EligibleDrive> findEligibleDrivesForStudent(@Param("regdno") String regdno);
 
   // ── Eligibility check ─────────────────────────────────────────────────────
 
@@ -68,4 +58,9 @@ public interface EligibleDriveRepository extends JpaRepository<EligibleDrive, Lo
   void deleteByDriveId(@Param("driveId") Long driveId);
 
   List<EligibleDrive> findByDriveId(Long driveId);
+
+  /** At most 1000 regdnos per call (Oracle). */
+  @Modifying
+  @Query("DELETE FROM EligibleDrive ed WHERE ed.drive.id = :driveId AND ed.regdno IN :regdnos")
+  void deleteByDriveIdAndRegdnos(@Param("driveId") Long driveId, @Param("regdnos") List<String> regdnos);
 }

@@ -4,6 +4,8 @@ import com.trident.placement.dto.tpo.PlacementDtos.VerifyDocumentRequest;
 import com.trident.placement.entity.PlacementOffer;
 import com.trident.placement.entity.PlacementOfferDocument;
 import com.trident.placement.entity.PlacementOfferDocument.Type;
+import com.trident.placement.entity.PlacementOfferDocument.Verification;
+import com.trident.placement.enums.JoiningStatus;
 import com.trident.placement.enums.OfferStatus;
 import com.trident.placement.exception.ApiException;
 import com.trident.placement.repository.PlacementOfferDocumentRepository;
@@ -86,6 +88,22 @@ class PlacementDocumentServiceTest {
     }
 
     @Test
+    void studentIsToldOnceAboutTheLetterAndOnlyWhenTheOfferWasSentToThem() {
+        PlacementOfferDocument letter = PlacementOfferDocument.builder().id(5L).documentType(Type.OFFER_LETTER).build();
+        when(docs.findByIdAndOfferIdAndDeletedAtIsNull(5L, 1L)).thenReturn(Optional.of(letter));
+        service.verify(7L, 5L, new VerifyDocumentRequest("REJECTED", "blurred"), "tpo"); // still RECEIVED
+        verify(placements, never()).notifyStudent(any(), any());
+
+        letter.setVerificationStatus(PlacementOfferDocument.Verification.PENDING);
+        offer.setOfferStatus(OfferStatus.ACCEPTED);
+        service.verify(7L, 5L, new VerifyDocumentRequest("REJECTED", "blurred"), "tpo");
+        service.verify(7L, 5L, new VerifyDocumentRequest("REJECTED", "still blurred"), "tpo");
+        verify(placements, times(1)).notifyStudent(offer, com.trident.placement.entity.StudentNotification.Type.LETTER_REJECTED);
+        service.verify(7L, 5L, new VerifyDocumentRequest("VERIFIED", null), "tpo");
+        verify(placements, times(1)).notifyStudent(offer, com.trident.placement.entity.StudentNotification.Type.LETTER_VERIFIED);
+    }
+
+    @Test
     void letterOfAVerifiedOfferCannotChange() {
         offer.setVerifiedAt(LocalDateTime.now());
         when(docs.findByIdAndOfferIdAndDeletedAtIsNull(5L, 1L)).thenReturn(Optional.of(
@@ -94,6 +112,48 @@ class PlacementDocumentServiceTest {
         assertThrows(ApiException.class, () -> service.delete(7L, 5L, "wrong file", "tpo"));
         assertThrows(ApiException.class, () -> service.verify(7L, 5L, new VerifyDocumentRequest("REJECTED", "blurred"), "tpo"));
         verify(docs, never()).saveAndFlush(any());
+    }
+
+    private PlacementOfferDocument letter(Verification v) {
+        PlacementOfferDocument d = PlacementOfferDocument.builder().id(5L).documentType(Type.OFFER_LETTER).verificationStatus(v)
+                .originalFileName("a.pdf").storageKey("students/x/offers/a.pdf").uploadedBy("me").build();
+        when(docs.findByIdAndOfferIdAndDeletedAtIsNull(5L, 1L)).thenReturn(Optional.of(d));
+        when(docs.findFirstByOfferIdAndDocumentTypeAndDeletedAtIsNull(1L, "OFFER_LETTER")).thenReturn(Optional.of(d));
+        return d;
+    }
+
+    @Test
+    void verifyingTheLetterIsOneStepAndCannotBeRepeated() {
+        PlacementOfferDocument d = letter(Verification.PENDING);
+        service.verify(7L, 5L, new VerifyDocumentRequest("VERIFIED", null), "tpo");
+        assertEquals("tpo", d.getVerifiedBy());
+        verify(placements).letterVerificationChanged(offer, d, "tpo");
+        assertThrows(ApiException.class, () -> service.verify(7L, 5L, new VerifyDocumentRequest("VERIFIED", null), "other"));
+        assertEquals("tpo", d.getVerifiedBy());
+
+        // Record from the old two-step flow: letter verified, accepted offer not marked. One click finishes it.
+        offer.setOfferStatus(OfferStatus.ACCEPTED);
+        service.verify(7L, 5L, new VerifyDocumentRequest("VERIFIED", null), "tpo2");
+        verify(placements).letterVerificationChanged(offer, d, "tpo2");
+    }
+
+    @Test
+    void verifiedLetterIsLockedForEveryoneUntilUndone() throws IOException {
+        PlacementOfferDocument d = letter(Verification.VERIFIED);
+        assertThrows(ApiException.class, () -> service.upload(7L, "OFFER_LETTER", PDF, "b.pdf", "tpo"));
+        assertThrows(ApiException.class, () -> service.uploadLetterAsStudent(offer, PDF, "b.pdf", "me"));
+        assertThrows(ApiException.class, () -> service.delete(7L, 5L, "x", "tpo"));
+        assertThrows(ApiException.class, () -> service.verify(7L, 5L, new VerifyDocumentRequest("REJECTED", "x"), "tpo"));
+        assertEquals(0, files());
+
+        assertThrows(ApiException.class, () -> service.verify(7L, 5L, new VerifyDocumentRequest("PENDING", " "), "tpo"));
+        offer.setJoiningStatus(JoiningStatus.JOINED);
+        assertThrows(ApiException.class, () -> service.verify(7L, 5L, new VerifyDocumentRequest("PENDING", "wrong file"), "tpo"));
+        offer.setJoiningStatus(JoiningStatus.PENDING);
+        service.verify(7L, 5L, new VerifyDocumentRequest("PENDING", "wrong file"), "tpo");
+        assertEquals(Verification.PENDING, d.getVerificationStatus());
+        assertNull(d.getVerifiedBy());
+        verify(audit).change(eq(1L), eq("DOCUMENT_UNVERIFIED"), any(), any(), any(), eq("wrong file"), eq("tpo"));
     }
 
     @Test

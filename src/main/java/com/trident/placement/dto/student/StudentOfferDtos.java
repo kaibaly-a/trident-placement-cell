@@ -41,6 +41,10 @@ public final class StudentOfferDtos {
         private Double annualCtc;
         private String offerReleaseDate;
         private String responseDate;
+        /** When the current answer was recorded; null while undecided */
+        private String decidedAt;
+        /** false for answers the placement office entered before students answered for themselves */
+        private boolean decidedByMe;
         private String expectedJoiningDate;
         private String actualJoiningDate;
         private boolean canRespond;
@@ -57,6 +61,7 @@ public final class StudentOfferDtos {
         private String uploadedAt;
         private boolean uploadedByMe;
         private String verificationStatus;
+        private String verifiedAt;
         /** Why it was rejected; null otherwise */
         private String rejectionReason;
     }

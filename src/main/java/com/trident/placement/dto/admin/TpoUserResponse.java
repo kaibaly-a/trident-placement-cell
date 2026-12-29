@@ -14,6 +14,7 @@ public class TpoUserResponse {
     private Long id;
     private String name;
     private String email;
+    private String institution; // TAT / TACT / null
     private boolean active;
     private String createdAt;   // ISO date-time
     private String updatedAt;   // ISO date-time

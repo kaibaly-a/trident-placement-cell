@@ -65,24 +65,33 @@ public class DriveCreateRequest {
     @JsonAlias({ "lastDate", "lastDateApplication" })
     private LocalDate lastDate;
 
+    /** The day the company conducts the drive; optional. */
+    private LocalDate driveDate;
+
     @Size(max = 2000, message = "Description must not exceed 2000 characters")
     private String description;
 
     /**
+     * Who the drive is for: institution -> program level -> branch. When present, eligibleBranches
+     * and allowedCourses are ignored and derived from it.
+     */
+    @Valid
+    @Size(max = 200, message = "Too many eligible programs")
+    private List<EligibilityDtos.ProgramSelection> eligiblePrograms;
+
+    /**
+     * Old format, still accepted when eligiblePrograms is absent.
      * Branch codes controlling which students are eligible.
      * Accepted keys: "branches", "allowedBranches", "eligibleBranches"
      */
-    @NotNull(message = "Branches are required")
-    @NotEmpty(message = "Select at least one branch for this drive")
     @JsonAlias({ "branches", "allowedBranches", "eligibleBranches" })
     private List<String> eligibleBranches;
 
     /**
+     * Old format, still accepted when eligiblePrograms is absent.
      * Allowed courses for this drive (e.g. ["B.Tech", "M.Tech"]).
      * Frontend can send as "allowedCourses", "eligibleCourses", or "courses".
      */
-    @NotNull(message = "At least one course is required")
-    @NotEmpty(message = "Select at least one course (e.g. B.Tech, M.Tech)")
     @JsonAlias({ "allowedCourses", "eligibleCourses", "courses" })
     private List<String> allowedCourses; // ["B.Tech", "M.Tech"]
 

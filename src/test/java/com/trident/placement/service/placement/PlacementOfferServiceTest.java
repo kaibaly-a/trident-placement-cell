@@ -2,6 +2,7 @@ package com.trident.placement.service.placement;
 
 import com.trident.placement.dto.tpo.PlacementDtos.*;
 import com.trident.placement.entity.*;
+import com.trident.placement.entity.PlacementOfferDocument.Verification;
 import com.trident.placement.enums.*;
 import com.trident.placement.exception.ApiException;
 import com.trident.placement.repository.*;
@@ -29,6 +30,7 @@ class PlacementOfferServiceTest {
 
     private static final long APP = 7L;
     private static final LocalDate TODAY = LocalDate.now();
+    private static final LocalDateTime LETTER_TIME = LocalDateTime.of(2026, 12, 1, 10, 0);
 
     private final AdminApplicationRepository apps = mock(AdminApplicationRepository.class);
     private final PlacementOfferRepository offers = mock(PlacementOfferRepository.class);
@@ -37,6 +39,7 @@ class PlacementOfferServiceTest {
     private final List<PlacementOfferAudit> audit = new ArrayList<>();
     private Application app;
     private PlacementOfferService service;
+    private final com.trident.placement.service.student.StudentNotificationService notifications = mock(com.trident.placement.service.student.StudentNotificationService.class);
 
     @BeforeEach
     void setUp() {
@@ -52,7 +55,7 @@ class PlacementOfferServiceTest {
             return i.getArgument(0);
         });
         service = new PlacementOfferService(apps, mock(StudentRepository.class), mock(DriveJDRepository.class), offers, docs,
-                auditRepo, new OfferAudit(auditRepo), new UploadValidator(DataSize.ofMegabytes(1), DataSize.ofMegabytes(1)));
+                auditRepo, new OfferAudit(auditRepo), new UploadValidator(DataSize.ofMegabytes(1), DataSize.ofMegabytes(1)), notifications);
     }
 
     private PlacementOffer given(OfferStatus status, boolean verified, JoiningStatus joining) {
@@ -91,32 +94,100 @@ class PlacementOfferServiceTest {
     }
 
     @Test
-    void staleVersionIsRefused() {
+    void studentIsToldWhenAnOfferIsSentReopenedOrWithdrawnButNotAboutTheirOwnAnswer() {
+        java.util.function.Function<String, com.trident.placement.entity.StudentNotification.Type> type = com.trident.placement.entity.StudentNotification.Type::valueOf;
         given(OfferStatus.RECEIVED, false, JoiningStatus.PENDING);
-        fails(HttpStatus.CONFLICT, () -> service.changeOfferStatus(APP, new StatusRequest(2L, "ACCEPTED", null, null), "tpo"));
+        service.changeOfferStatus(APP, to("PENDING_RESPONSE", null, null), "tpo");
+        verify(notifications).send("R1", type.apply("OFFER_SENT"), app.getDrive());
+        service.recordStudentDecision(APP, 3L, false, "other plans", "student");
+        verifyNoMoreInteractions(notifications);
+        service.changeOfferStatus(APP, to("PENDING_RESPONSE", null, "asked again"), "tpo");
+        verify(notifications).send("R1", type.apply("OFFER_REOPENED"), app.getDrive());
+        service.changeOfferStatus(APP, to("WITHDRAWN", null, "company"), "tpo");
+        verify(notifications).send("R1", type.apply("OFFER_WITHDRAWN"), app.getDrive());
+        verifyNoMoreInteractions(notifications);
     }
 
     @Test
-    void secondAcceptedOfferIsRefusedByCheckAndByDatabase() {
+    void staleVersionIsRefused() {
         given(OfferStatus.RECEIVED, false, JoiningStatus.PENDING);
-        when(offers.findByRegdnoAndOfferStatus("R1", OfferStatus.ACCEPTED)).thenReturn(List.of(new PlacementOffer()));
-        fails(HttpStatus.CONFLICT, () -> service.changeOfferStatus(APP, to("ACCEPTED", null, null), "tpo"));
+        fails(HttpStatus.CONFLICT, () -> service.changeOfferStatus(APP, new StatusRequest(2L, "WITHDRAWN", null, "x"), "tpo"));
+    }
 
-        given(OfferStatus.RECEIVED, false, JoiningStatus.PENDING);
-        when(offers.findByRegdnoAndOfferStatus("R1", OfferStatus.ACCEPTED)).thenReturn(List.of());
-        doThrow(new DataIntegrityViolationException("UX_PO_ONE_ACCEPTED")).when(offers).saveAndFlush(any());
-        ApiException e = assertThrows(ApiException.class, () -> service.changeOfferStatus(APP, to("ACCEPTED", null, null), "tpo"));
-        assertTrue(e.getMessage().contains("already accepted"));
+    @Test
+    void staffCannotDecideForTheStudent() {
+        for (OfferStatus from : OfferStatus.values()) {
+            PlacementOffer o = given(from, false, JoiningStatus.PENDING);
+            for (String to : List.of("ACCEPTED", "DECLINED")) {
+                fails(HttpStatus.FORBIDDEN, () -> service.changeOfferStatus(APP, to(to, TODAY, "on their behalf"), "tpo"));
+            }
+            assertTrue(OfferRules.nextStaffStatuses(o).stream().noneMatch(OfferRules::isStudentDecision));
+            assertEquals(from, o.getOfferStatus());
+        }
         assertTrue(audit.isEmpty());
     }
 
     @Test
-    void acceptingSetsResponseDateAndDecliningNeedsAReason() {
+    void staffCanReopenAnAnswerWithAReasonButNotChangeIt() {
+        PlacementOffer o = given(OfferStatus.DECLINED, false, JoiningStatus.PENDING);
+        o.setResponseDate(TODAY);
+        fails(HttpStatus.BAD_REQUEST, () -> service.changeOfferStatus(APP, to("PENDING_RESPONSE", null, " "), "tpo"));
+        service.changeOfferStatus(APP, to("PENDING_RESPONSE", null, "Clicked by mistake"), "tpo");
+        assertNull(o.getResponseDate());
+        assertTrue(audited("OFFER_STATUS", "PENDING_RESPONSE"));
+    }
+
+    @Test
+    void secondAcceptedOfferIsRefusedByCheckAndByDatabase() {
+        given(OfferStatus.PENDING_RESPONSE, false, JoiningStatus.PENDING);
+        when(offers.findByRegdnoAndOfferStatus("R1", OfferStatus.ACCEPTED)).thenReturn(List.of(new PlacementOffer()));
+        fails(HttpStatus.CONFLICT, () -> service.recordStudentDecision(APP, 3L, true, null, "me"));
+
+        when(offers.findByRegdnoAndOfferStatus("R1", OfferStatus.ACCEPTED)).thenReturn(List.of());
+        doThrow(new DataIntegrityViolationException("UX_PO_ONE_ACCEPTED")).when(offers).saveAndFlush(any());
+        ApiException e = assertThrows(ApiException.class, () -> service.recordStudentDecision(APP, 3L, true, null, "me"));
+        assertTrue(e.getMessage().contains("already been accepted"));
+        assertTrue(audit.isEmpty());
+    }
+
+    private void letter(Verification v) {
+        when(docs.findFirstByOfferIdAndDocumentTypeAndDeletedAtIsNull(1L, "OFFER_LETTER")).thenReturn(Optional.of(
+                PlacementOfferDocument.builder().id(5L).verificationStatus(v)
+                        .verifiedAt(v == Verification.VERIFIED ? LETTER_TIME : null).verifiedBy(v == Verification.VERIFIED ? "tpo" : null).build()));
+    }
+
+    @Test
+    void acceptingDoesNotVerifyAndUsesAnExistingVerification() {
         PlacementOffer o = given(OfferStatus.PENDING_RESPONSE, false, JoiningStatus.PENDING);
-        fails(HttpStatus.BAD_REQUEST, () -> service.changeOfferStatus(APP, to("DECLINED", null, " "), "tpo"));
-        service.changeOfferStatus(APP, to("ACCEPTED", null, null), "tpo");
+        letter(Verification.PENDING);
+        service.recordStudentDecision(APP, 3L, true, null, "me");
         assertEquals(TODAY, o.getResponseDate());
-        assertTrue(audited("OFFER_STATUS", "ACCEPTED"));
+        assertFalse(o.isConfirmed());
+
+        o = given(OfferStatus.PENDING_RESPONSE, false, JoiningStatus.PENDING);
+        letter(Verification.VERIFIED);
+        service.recordStudentDecision(APP, 3L, true, null, "me");
+        assertEquals(LETTER_TIME, o.getVerifiedAt());
+        assertEquals("tpo", o.getVerifiedBy());
+
+        o = given(OfferStatus.PENDING_RESPONSE, false, JoiningStatus.PENDING);
+        service.recordStudentDecision(APP, 3L, false, "Higher studies", "me");
+        assertEquals(OfferStatus.DECLINED, o.getOfferStatus());
+        assertNull(o.getVerifiedAt());
+    }
+
+    @Test
+    void decisionSaysWhetherTheStudentMadeIt() {
+        PlacementOffer o = given(OfferStatus.PENDING_RESPONSE, false, JoiningStatus.PENDING);
+        assertTrue(service.decision(o).isEmpty());
+        o.setOfferStatus(OfferStatus.ACCEPTED);
+        for (String action : List.of("STUDENT_RESPONSE", "OFFER_STATUS")) {
+            when(auditRepo.findLatestStatusChange(1L, "ACCEPTED")).thenReturn(Optional.of(
+                    PlacementOfferAudit.builder().action(action).actor("someone").createdAt(LETTER_TIME).build()));
+            OfferDecision d = service.decision(o).orElseThrow();
+            assertEquals(action.equals("STUDENT_RESPONSE"), d.isByStudent());
+            assertEquals("someone", d.getBy());
+        }
     }
 
     @Test
@@ -125,28 +196,12 @@ class PlacementOfferServiceTest {
         service.changeOfferStatus(APP, to("WITHDRAWN", null, "Company cancelled"), "tpo");
         assertNull(o.getVerifiedAt());
         assertEquals(JoiningStatus.PENDING, o.getJoiningStatus());
-        assertTrue(audited("OFFER_UNVERIFIED", null));
     }
 
     @Test
     void joinedStudentsOfferIsLocked() {
         given(OfferStatus.ACCEPTED, true, JoiningStatus.JOINED);
         fails(HttpStatus.CONFLICT, () -> service.changeOfferStatus(APP, to("WITHDRAWN", null, "x"), "tpo"));
-        fails(HttpStatus.CONFLICT, () -> service.verifyOffer(APP, new VerifyOfferRequest(3L, false, "x"), "tpo"));
-    }
-
-    @Test
-    void verificationNeedsAcceptedOfferAndVerifiedLetter() {
-        given(OfferStatus.RECEIVED, false, JoiningStatus.PENDING);
-        fails(HttpStatus.CONFLICT, () -> service.verifyOffer(APP, new VerifyOfferRequest(3L, true, null), "tpo"));
-
-        PlacementOffer o = given(OfferStatus.ACCEPTED, false, JoiningStatus.PENDING);
-        fails(HttpStatus.CONFLICT, () -> service.verifyOffer(APP, new VerifyOfferRequest(3L, true, null), "tpo"));
-
-        when(docs.existsByOfferIdAndDocumentTypeAndVerificationStatusAndDeletedAtIsNull(eq(1L), any(), any())).thenReturn(true);
-        service.verifyOffer(APP, new VerifyOfferRequest(3L, true, null), "tpo");
-        assertTrue(o.isConfirmed());
-        assertEquals("tpo", o.getVerifiedBy());
     }
 
     @Test

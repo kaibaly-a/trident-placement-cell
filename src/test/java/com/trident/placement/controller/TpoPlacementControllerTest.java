@@ -48,7 +48,7 @@ class TpoPlacementControllerTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"GET,''", "GET,/export", "GET,/7", "PUT,/7", "POST,/7/offer-status", "POST,/7/verification",
+    @CsvSource({"GET,''", "GET,/export", "GET,/7", "PUT,/7", "POST,/7/offer-status",
             "POST,/7/joining-status", "GET,/7/documents/1/download", "POST,/7/documents/1/verification",
             "DELETE,/7/documents/1"})
     void anonymousAndStudentsAreRefusedEverywhere(String method, String path) throws Exception {

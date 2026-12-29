@@ -5,9 +5,11 @@ import com.trident.placement.entity.Application;
 import com.trident.placement.entity.Drive;
 import com.trident.placement.entity.DriveJD;
 import com.trident.placement.entity.PlacementOffer;
+import com.trident.placement.entity.PlacementOfferDocument;
 import com.trident.placement.entity.PlacementOfferDocument.Type;
 import com.trident.placement.entity.PlacementOfferDocument.Verification;
 import com.trident.placement.entity.Student;
+import com.trident.placement.entity.StudentNotification;
 import com.trident.placement.enums.ApplicationStatus;
 import com.trident.placement.enums.JoiningStatus;
 import com.trident.placement.enums.OfferStatus;
@@ -18,9 +20,9 @@ import com.trident.placement.repository.PlacementOfferAuditRepository;
 import com.trident.placement.repository.PlacementOfferDocumentRepository;
 import com.trident.placement.repository.PlacementOfferRepository;
 import com.trident.placement.repository.StudentRepository;
+import com.trident.placement.service.student.StudentNotificationService;
 import com.trident.placement.storage.UploadValidator;
 import lombok.RequiredArgsConstructor;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
@@ -33,6 +35,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -40,6 +43,9 @@ import java.util.stream.Collectors;
 @Service
 @RequiredArgsConstructor
 public class PlacementOfferService {
+
+    /** History label that tells the student's own answer apart from anything entered by staff. */
+    private static final String STUDENT_RESPONSE = "STUDENT_RESPONSE";
 
     private final AdminApplicationRepository applications;
     private final StudentRepository students;
@@ -49,10 +55,7 @@ public class PlacementOfferService {
     private final PlacementOfferAuditRepository history;
     private final OfferAudit audit;
     private final UploadValidator uploads;
-
-    /** Policy: a verified offer letter is needed before the offer itself can be verified. */
-    @Value("${app.placement.require-verified-offer-letter:true}")
-    private boolean requireOfferLetter = true;
+    private final StudentNotificationService notifications;
 
     // ── read ─────────────────────────────────────────────────────────────────
 
@@ -85,7 +88,7 @@ public class PlacementOfferService {
                         // The selection time is not stored separately; the last status update is the closest value.
                         .selectionDate(app.getUpdatedAt() == null ? null : app.getUpdatedAt().toLocalDate().toString())
                         .build())
-                .offer(offer == null ? null : view(offer))
+                .offer(offer == null ? null : view(offer, decision(offer).orElse(null)))
                 .documents(offer == null ? List.of()
                         : documents.findByOfferIdAndDeletedAtIsNullOrderByUploadedAtDesc(offer.getId()).stream()
                         .map(x -> DocumentView.builder()
@@ -102,7 +105,6 @@ public class PlacementOfferService {
                 .otherOffers(others)
                 .employmentTypes(OfferRules.EMPLOYMENT_TYPES)
                 .maxFileBytes(uploads.maxPdfBytes())
-                .offerLetterRequired(requireOfferLetter)
                 .build();
     }
 
@@ -121,28 +123,20 @@ public class PlacementOfferService {
         boolean created = o == null;
         if (created) {
             if (r.getVersion() != null) throw stale();
-            if (r.getResponseDate() != null) {
-                throw ApiException.badRequest("Set the response date when the student accepts or declines.");
-            }
             o = PlacementOffer.builder().applicationId(applicationId).regdno(app.getRegdno())
                     .offerStatus(OfferStatus.RECEIVED).createdBy(actor).updatedBy(actor).build();
         } else {
             checkVersion(o, r.getVersion());
         }
-        OfferRules.checkDates(r.getSelectionDate(), r.getOfferReleaseDate(), r.getResponseDate(),
+        OfferRules.checkDates(r.getSelectionDate(), r.getOfferReleaseDate(), o.getResponseDate(),
                 r.getExpectedJoiningDate(), o.getActualJoiningDate(), LocalDate.now());
 
         if (o.getVerifiedAt() != null && !(sameNumber(o.getAnnualCtc(), ctc)
                 && Objects.equals(o.getEmploymentType(), employmentType)
                 && Objects.equals(o.getSelectionDate(), r.getSelectionDate())
-                && Objects.equals(o.getOfferReleaseDate(), r.getOfferReleaseDate())
-                && Objects.equals(o.getResponseDate(), r.getResponseDate()))) {
-            throw ApiException.conflict("This offer is verified. Remove the verification before changing its package, "
+                && Objects.equals(o.getOfferReleaseDate(), r.getOfferReleaseDate()))) {
+            throw ApiException.conflict("The offer letter is verified. Undo the verification before changing the package, "
                     + "employment type or offer dates.");
-        }
-        if (o.getResponseDate() == null && r.getResponseDate() != null
-                && o.getOfferStatus() != OfferStatus.ACCEPTED && o.getOfferStatus() != OfferStatus.DECLINED) {
-            throw ApiException.badRequest("Set the response date when the student accepts or declines.");
         }
 
         PlacementOffer before = copy(o);
@@ -151,7 +145,6 @@ public class PlacementOfferService {
         o.setAnnualCtc(ctc);
         o.setSelectionDate(r.getSelectionDate());
         o.setOfferReleaseDate(r.getOfferReleaseDate());
-        o.setResponseDate(r.getResponseDate());
         o.setExpectedJoiningDate(r.getExpectedJoiningDate());
         o.setFollowUpDate(r.getFollowUpDate());
         o.setNotes(notes);
@@ -165,7 +158,6 @@ public class PlacementOfferService {
         if (!sameNumber(before.getAnnualCtc(), ctc)) audit.change(id, action, "annualCtc", before.getAnnualCtc(), ctc, null, actor);
         audit.change(id, action, "selectionDate", before.getSelectionDate(), r.getSelectionDate(), null, actor);
         audit.change(id, action, "offerReleaseDate", before.getOfferReleaseDate(), r.getOfferReleaseDate(), null, actor);
-        audit.change(id, action, "responseDate", before.getResponseDate(), r.getResponseDate(), null, actor);
         audit.change(id, action, "expectedJoiningDate", before.getExpectedJoiningDate(), r.getExpectedJoiningDate(), null, actor);
         audit.change(id, action, "followUpDate", before.getFollowUpDate(), r.getFollowUpDate(), null, actor);
         audit.change(id, action, "notes", before.getNotes(), notes, null, actor);
@@ -173,86 +165,91 @@ public class PlacementOfferService {
 
     // ── offer lifecycle ──────────────────────────────────────────────────────
 
+    /** Staff changes: send the offer to the student, reopen it for a new answer, or withdraw it. */
     @Transactional
     public void changeOfferStatus(Long applicationId, StatusRequest r, String actor) {
-        changeOfferStatus(applicationId, r, actor, "OFFER_STATUS");
+        OfferStatus to = parse(OfferStatus.class, r.getStatus(), "offer status");
+        if (OfferRules.isStudentDecision(to)) {
+            throw ApiException.forbidden("Only the student can accept or decline an offer.");
+        }
+        move(applicationId, r.getVersion(), to, r.getReason(), actor, "OFFER_STATUS");
     }
 
-    /** @param action history label, so a student's own answer can be told apart from one entered by the TPO */
+    /** The student's own answer. The caller has checked that the offer belongs to this student. */
     @Transactional
-    public void changeOfferStatus(Long applicationId, StatusRequest r, String actor, String action) {
+    public void recordStudentDecision(Long applicationId, Long version, boolean accepted, String reason, String actor) {
+        move(applicationId, version, accepted ? OfferStatus.ACCEPTED : OfferStatus.DECLINED, reason, actor, STUDENT_RESPONSE);
+    }
+
+    private void move(Long applicationId, Long version, OfferStatus to, String rawReason, String actor, String action) {
         PlacementOffer o = requireOffer(applicationId);
-        checkVersion(o, r.getVersion());
+        checkVersion(o, version);
+        lock(o); // the letter can be verified at the same moment
         OfferStatus from = o.getOfferStatus();
-        OfferStatus to = parse(OfferStatus.class, r.getStatus(), "offer status");
         if (o.getJoiningStatus() == JoiningStatus.JOINED) {
             throw ApiException.conflict("The student has joined. Change the joining status first.");
         }
-        if (!OfferRules.nextOfferStatuses(o).contains(to)) {
+        if (!OfferRules.canMove(from, to)) {
             throw ApiException.conflict("An offer cannot move from " + label(from) + " to " + label(to) + ".");
         }
-        String reason = reason(r.getReason(), OfferRules.needsReason(from, to));
-
-        if (to == OfferStatus.ACCEPTED) {
-            offers.findByRegdnoAndOfferStatus(o.getRegdno(), OfferStatus.ACCEPTED).stream().findFirst().ifPresent(x -> {
-                throw alreadyAccepted();
-            });
+        String reason = reason(rawReason, OfferRules.needsReason(from, to));
+        if (to == OfferStatus.ACCEPTED && !offers.findByRegdnoAndOfferStatus(o.getRegdno(), OfferStatus.ACCEPTED).isEmpty()) {
+            throw alreadyAccepted();
         }
 
         LocalDate oldResponse = o.getResponseDate();
-        if (to == OfferStatus.ACCEPTED || to == OfferStatus.DECLINED) {
-            LocalDate date = r.getDate() != null ? r.getDate() : LocalDate.now();
-            OfferRules.checkDates(o.getSelectionDate(), o.getOfferReleaseDate(), date, o.getExpectedJoiningDate(), null, LocalDate.now());
-            o.setResponseDate(date);
-        } else if (to == OfferStatus.PENDING_RESPONSE) {
-            o.setResponseDate(null);
-        }
+        if (OfferRules.isStudentDecision(to)) o.setResponseDate(LocalDate.now()); // never supplied by the caller
+        else if (to == OfferStatus.PENDING_RESPONSE) o.setResponseDate(null);
 
         JoiningStatus oldJoining = o.getJoiningStatus();
-        LocalDateTime oldVerified = o.getVerifiedAt();
-        if (from == OfferStatus.ACCEPTED) { // no longer the final offer
-            o.setVerifiedAt(null);
-            o.setVerifiedBy(null);
-            o.setJoiningStatus(JoiningStatus.PENDING);
-        }
+        if (from == OfferStatus.ACCEPTED) o.setJoiningStatus(JoiningStatus.PENDING); // no longer the final offer
         o.setOfferStatus(to);
+        syncVerification(o, documents.findFirstByOfferIdAndDocumentTypeAndDeletedAtIsNull(o.getId(), Type.OFFER_LETTER.name()).orElse(null));
         o = save(o, actor);
 
         Long id = o.getId();
         audit.change(id, action, "offerStatus", from, to, reason, actor);
         audit.change(id, action, "responseDate", oldResponse, o.getResponseDate(), reason, actor);
-        if (oldVerified != null && o.getVerifiedAt() == null) audit.event(id, "OFFER_UNVERIFIED", null, reason, actor);
         audit.change(id, "JOINING_STATUS", "joiningStatus", oldJoining, o.getJoiningStatus(), reason, actor);
+
+        switch (to) {
+            case PENDING_RESPONSE -> notifyStudent(o, from == OfferStatus.RECEIVED
+                    ? StudentNotification.Type.OFFER_SENT : StudentNotification.Type.OFFER_REOPENED);
+            case WITHDRAWN -> notifyStudent(o, StudentNotification.Type.OFFER_WITHDRAWN);
+            default -> { } // the student's own answer
+        }
     }
 
-    @Transactional
-    public void verifyOffer(Long applicationId, VerifyOfferRequest r, String actor) {
-        PlacementOffer o = requireOffer(applicationId);
-        checkVersion(o, r.getVersion());
-        lock(o);
-        if (r.getVerified() == null) throw ApiException.badRequest("Choose whether the offer is verified.");
-        if (r.getVerified()) {
-            if (o.getOfferStatus() != OfferStatus.ACCEPTED) throw ApiException.conflict("Only an accepted offer can be verified.");
-            if (o.getVerifiedAt() != null) throw ApiException.conflict("This offer is already verified.");
-            if (requireOfferLetter && !documents.existsByOfferIdAndDocumentTypeAndVerificationStatusAndDeletedAtIsNull(
-                    o.getId(), Type.OFFER_LETTER, Verification.VERIFIED)) {
-                throw ApiException.conflict("Upload and verify the offer letter before verifying the offer.");
-            }
-            o.setVerifiedAt(LocalDateTime.now());
-            o.setVerifiedBy(actor);
-            o = save(o, actor);
-            audit.event(o.getId(), "OFFER_VERIFIED", null, OfferRules.text(r.getReason(), "Reason", OfferRules.MAX_REASON), actor);
-        } else {
-            if (o.getVerifiedAt() == null) throw ApiException.conflict("This offer is not verified.");
-            if (o.getJoiningStatus() != JoiningStatus.PENDING) {
-                throw ApiException.conflict("Set the joining status back to Pending before removing the verification.");
-            }
-            String reason = reason(r.getReason(), true);
-            o.setVerifiedAt(null);
-            o.setVerifiedBy(null);
-            o = save(o, actor);
-            audit.event(o.getId(), "OFFER_UNVERIFIED", null, reason, actor);
-        }
+    /** Reasons are not included: a withdrawal reason is internal, a rejection reason is shown in My Offers. */
+    void notifyStudent(PlacementOffer o, StudentNotification.Type type) {
+        notifications.send(o.getRegdno(), type, requireSelected(o.getApplicationId()).getDrive());
+    }
+
+    /** The letter was verified, or its verification undone. Call with the offer locked. */
+    void letterVerificationChanged(PlacementOffer o, PlacementOfferDocument letter, String actor) {
+        LocalDateTime before = o.getVerifiedAt();
+        syncVerification(o, letter);
+        // Undecided offers keep their version, so a student answering at this moment is not turned away.
+        if (!Objects.equals(before, o.getVerifiedAt())) save(o, actor);
+    }
+
+    /**
+     * The offer's VERIFIED_AT / VERIFIED_BY mirror its letter while the offer is accepted, and are empty
+     * otherwise. So there is one verification to perform, and accepting never verifies anything.
+     */
+    private static void syncVerification(PlacementOffer o, PlacementOfferDocument letter) {
+        boolean on = o.getOfferStatus() == OfferStatus.ACCEPTED && letter != null
+                && letter.getVerificationStatus() == Verification.VERIFIED;
+        o.setVerifiedAt(on ? letter.getVerifiedAt() : null);
+        o.setVerifiedBy(on ? letter.getVerifiedBy() : null);
+    }
+
+    /** Who gave the current answer and when; empty while the student has not decided. */
+    Optional<OfferDecision> decision(PlacementOffer o) {
+        if (!OfferRules.isStudentDecision(o.getOfferStatus())) return Optional.empty();
+        return history.findLatestStatusChange(o.getId(), o.getOfferStatus().name())
+                .map(h -> OfferDecision.builder().at(str(h.getCreatedAt())).by(h.getActor())
+                        .byStudent(STUDENT_RESPONSE.equals(h.getAction())).reason(h.getReason()).build());
     }
 
     // ── joining lifecycle ────────────────────────────────────────────────────
@@ -264,7 +261,7 @@ public class PlacementOfferService {
         JoiningStatus from = o.getJoiningStatus();
         JoiningStatus to = parse(JoiningStatus.class, r.getStatus(), "joining status");
         if (!o.isConfirmed()) {
-            throw ApiException.conflict("Joining can be tracked only after the offer is accepted and verified.");
+            throw ApiException.conflict("Joining can be tracked only after the student accepts and the offer letter is verified.");
         }
         if (!OfferRules.nextJoiningStatuses(o).contains(to)) {
             throw ApiException.conflict("Joining cannot move from " + label(from) + " to " + label(to) + ".");
@@ -345,8 +342,8 @@ public class PlacementOfferService {
     }
 
     private static ApiException alreadyAccepted() {
-        return ApiException.conflict("This student has already accepted another offer. "
-                + "Mark that offer as Declined or Withdrawn first.");
+        return ApiException.conflict("Another offer has already been accepted. "
+                + "The placement office must reopen or withdraw that one first.");
     }
 
     private static String reason(String raw, boolean required) {
@@ -367,7 +364,7 @@ public class PlacementOfferService {
         return e.name().charAt(0) + e.name().substring(1).toLowerCase(Locale.ROOT).replace('_', ' ');
     }
 
-    private static OfferView view(PlacementOffer o) {
+    private static OfferView view(PlacementOffer o, OfferDecision decision) {
         return OfferView.builder()
                 .version(o.getVersion())
                 .offerStatus(o.getOfferStatus().name()).joiningStatus(o.getJoiningStatus().name())
@@ -377,8 +374,8 @@ public class PlacementOfferService {
                 .responseDate(str(o.getResponseDate())).expectedJoiningDate(str(o.getExpectedJoiningDate()))
                 .actualJoiningDate(str(o.getActualJoiningDate())).followUpDate(str(o.getFollowUpDate()))
                 .notes(o.getNotes()).verifiedAt(str(o.getVerifiedAt())).verifiedBy(o.getVerifiedBy())
-                .updatedAt(str(o.getUpdatedAt())).updatedBy(o.getUpdatedBy())
-                .nextOfferStatuses(OfferRules.nextOfferStatuses(o).stream().sorted()
+                .updatedAt(str(o.getUpdatedAt())).updatedBy(o.getUpdatedBy()).decision(decision)
+                .nextOfferStatuses(OfferRules.nextStaffStatuses(o).stream().sorted()
                         .map(x -> next(x, OfferRules.needsReason(o.getOfferStatus(), x))).toList())
                 .nextJoiningStatuses(OfferRules.nextJoiningStatuses(o).stream().sorted()
                         .map(x -> next(x, OfferRules.needsReason(x))).toList())
@@ -399,7 +396,7 @@ public class PlacementOfferService {
     private static PlacementOffer copy(PlacementOffer o) {
         return PlacementOffer.builder().employmentType(o.getEmploymentType()).workLocation(o.getWorkLocation())
                 .annualCtc(o.getAnnualCtc()).selectionDate(o.getSelectionDate()).offerReleaseDate(o.getOfferReleaseDate())
-                .responseDate(o.getResponseDate()).expectedJoiningDate(o.getExpectedJoiningDate())
+                .expectedJoiningDate(o.getExpectedJoiningDate())
                 .followUpDate(o.getFollowUpDate()).notes(o.getNotes()).build();
     }
 

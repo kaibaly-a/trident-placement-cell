@@ -20,6 +20,9 @@ import com.trident.placement.repository.DriveEligibilityRepository;
 import com.trident.placement.repository.DriveJDRepository;
 import com.trident.placement.repository.EligibleDriveRepository;
 import com.trident.placement.util.BranchCodeUtils;
+import com.trident.placement.service.eligibility.EligibilityMatcher;
+import com.trident.placement.service.eligibility.EligibilityRules;
+import com.trident.placement.service.eligibility.ProgramCatalog;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -49,6 +52,8 @@ public class AdminDriveServiceImpl implements AdminDriveService {
 
     // Injected to trigger eligibility AFTER drive creation
     private final CgpaEligibilityService cgpaEligibilityService;
+    private final EligibilityMatcher eligibilityMatcher;
+    private final com.trident.placement.service.student.StudentNotificationService notifications;
 
     private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ofPattern("dd-MM-yyyy");
 
@@ -117,6 +122,19 @@ public class AdminDriveServiceImpl implements AdminDriveService {
     public AdminDriveResponse createDrive(DriveCreateRequest request) {
         DriveType driveType = parseDriveType(request.getDriveType());
 
+        // New format: institution -> level -> branch. The flat lists are derived from it for the JD.
+        List<ProgramCatalog.Choice> choices = null;
+        if (request.getEligiblePrograms() != null && !request.getEligiblePrograms().isEmpty()) {
+            choices = ProgramCatalog.expand(request.getEligiblePrograms());
+            request.setEligibleBranches(choices.stream().map(ProgramCatalog.Choice::branch).distinct().toList());
+            request.setAllowedCourses(choices.stream().map(ProgramCatalog.Choice::course).distinct().toList());
+        } else if (request.getAllowedCourses() == null || request.getAllowedCourses().isEmpty()) {
+            throw new IllegalArgumentException("Select at least one eligible program or branch");
+        }
+        if (request.getPassoutYear() == null) {
+            throw new IllegalArgumentException("Passout year is required");
+        }
+
         // Normalize and validate branch list
         List<String> branchList = Objects.requireNonNullElse(
                 BranchCodeUtils.normalizeList(request.getEligibleBranches()), List.of());
@@ -133,6 +151,7 @@ public class AdminDriveServiceImpl implements AdminDriveService {
                 .lpaPackage(request.getLpaPackage())
                 .minimumCgpa(request.getMinimumCgpa())
                 .lastDate(request.getLastDate())
+                .driveDate(request.getDriveDate())
                 .description(request.getDescription() != null
                         ? request.getDescription().trim()
                         : null)
@@ -156,14 +175,18 @@ public class AdminDriveServiceImpl implements AdminDriveService {
         Long passoutYear = request.getPassoutYear();
         
         List<DriveEligibility> eligRows = new ArrayList<>();
-        for (String branch : branchList) {
-            for (String course : courseList) {
-                eligRows.add(DriveEligibility.builder()
-                        .drive(saved)
-                        .branchCode(branch)
-                        .course(course)
-                        .passoutYear(passoutYear)
-                        .build());
+        if (choices != null) {
+            eligRows.addAll(toRows(choices, saved, passoutYear));
+        } else {
+            for (String branch : branchList) {
+                for (String course : courseList) {
+                    eligRows.add(DriveEligibility.builder()
+                            .drive(saved)
+                            .branchCode(branch)
+                            .course(course)
+                            .passoutYear(passoutYear)
+                            .build());
+                }
             }
         }
         driveEligibilityRepository.saveAll(eligRows);
@@ -176,7 +199,10 @@ public class AdminDriveServiceImpl implements AdminDriveService {
         // ── 4. Async eligibility assignment (branch + CGPA filtered) ─────────
         cgpaEligibilityService.scheduleAssignEligibleStudentsAfterCommit(saved.getId());
 
-        return toDTO(saved, 0L, 0L, 0L);
+        AdminDriveResponse created = toDTO(saved, 0L, 0L, 0L);
+        created.setBranches(eligRows.stream().map(DriveEligibility::getBranchCode).distinct().toList());
+        created.setEligiblePrograms(ProgramCatalog.describe(eligRows, saved.getEligibleCourse()));
+        return created;
     }
 
     // ── Update ────────────────────────────────────────────────────────────────
@@ -185,6 +211,18 @@ public class AdminDriveServiceImpl implements AdminDriveService {
     @Transactional
     public AdminDriveResponse updateDrive(Long id, DriveUpdateRequest request) {
         Drive drive = findDriveOrThrow(id);
+
+        // A published drive has students and results to protect; DriveEditService does that.
+        if (drive.getStatus() != DriveStatus.DRAFT) {
+            throw new IllegalStateException("This drive is already published. Use PUT /drives/{id}/edit to change it.");
+        }
+
+        boolean programsSent = request.getEligiblePrograms() != null && !request.getEligiblePrograms().isEmpty();
+        if ((request.getBranches() != null || request.getEligibleCourse() != null)
+                && (programsSent || driveEligibilityRepository.findByDriveId(id).stream().anyMatch(r -> r.getInstitution() != null))) {
+            throw new IllegalArgumentException(
+                    "This drive's eligibility is set per institution. Send eligiblePrograms instead of branches or eligibleCourse.");
+        }
 
         boolean cgpaChanged = request.getMinimumCgpa() != null
                 && !request.getMinimumCgpa().equals(drive.getMinimumCgpa());
@@ -220,6 +258,13 @@ public class AdminDriveServiceImpl implements AdminDriveService {
 
         // ── Then handle branches (which uses the updated course/passoutYear) ──
         boolean branchesChanged = false;
+        if (programsSent) {
+            List<ProgramCatalog.Choice> choices = ProgramCatalog.expand(request.getEligiblePrograms());
+            driveEligibilityRepository.deleteByDriveId(id);
+            driveEligibilityRepository.saveAll(toRows(choices, drive, drive.getPassoutYear()));
+            drive.setEligibleCourse(choices.get(0).course());
+            branchesChanged = true;
+        }
         if (request.getBranches() != null) {
             List<String> normalized = BranchCodeUtils.normalizeList(request.getBranches());
             // Compare existing branch codes with requested ones
@@ -286,9 +331,20 @@ public class AdminDriveServiceImpl implements AdminDriveService {
                             "Close the drive instead.");
         }
 
-        // Clean up eligibility records first
+        // Everything that points to the drive goes first. Its notifications and change history are
+        // deleted by the database (ON DELETE CASCADE).
         eligibleDriveRepository.deleteByDriveId(id);
-        adminDriveRepository.deleteById(id);
+        driveJDRepository.deleteStepsByDriveId(id);
+        driveJDRepository.deleteByDriveId(id);
+        adminDriveRepository.deleteOldBranches(id);
+        try {
+            adminDriveRepository.deleteById(id);
+            adminDriveRepository.flush();
+        } catch (org.springframework.dao.DataIntegrityViolationException e) {
+            log.warn("Drive {} could not be deleted", id, e);
+            throw new IllegalStateException("This drive is in use, for example because a student has just applied. "
+                    + "Reload the page, and close the drive instead of deleting it.");
+        }
         log.info("Admin deleted drive id={}", id);
     }
 
@@ -328,66 +384,24 @@ public class AdminDriveServiceImpl implements AdminDriveService {
     public List<EligibleStudentPreviewDTO> getEligibleStudentPreviews(Long driveId) {
         Drive drive = findDriveOrThrow(driveId);
 
-        // Get all branches for this drive
-        List<DriveEligibility> eligibilityRows = driveEligibilityRepository.findByDriveId(driveId);
-        if (eligibilityRows.isEmpty()) {
-            log.warn("Drive id={} has no eligibility rows — returning empty student list", driveId);
-            return List.of();
-        }
-
-        // Collect all students matching branch criteria
-        java.util.Set<String> processedRegdnos = new java.util.HashSet<>();
-        List<EligibleStudentPreviewDTO> result = new ArrayList<>();
-
-        for (DriveEligibility row : eligibilityRows) {
-            String branchCode  = row.getBranchCode().trim().toUpperCase();
-            String course      = row.getCourse()      != null ? row.getCourse()      : drive.getEligibleCourse();
-            Long   passoutYear = row.getPassoutYear() != null ? row.getPassoutYear() : drive.getPassoutYear();
-
-            java.util.Set<String> branchSet = java.util.Collections.singleton(branchCode);
-
-            List<Student> students;
-            if (course == null || passoutYear == null) {
-                // Fallback: branch only, no CGPA required
-                students = studentRepository.findStudentsForPreviewByBranch(branchSet);
-            } else {
-                // Branch + course + year, no CGPA required
-                students = studentRepository.findStudentsForPreviewByCourseAndYop(
-                        course, passoutYear, branchSet);
-            }
-
-            for (Student student : students) {
-                if (student.getRegdno() == null || processedRegdnos.contains(student.getRegdno())) {
-                    continue;
-                }
-
-                // Apply career marks filter
-                StudentCareer career = studentCareerRepository
-                        .findByRegdno(student.getRegdno()).orElse(null);
-
-                if (!passesCareerFilter(career, drive)) {
-                    continue;
-                }
-
-                processedRegdnos.add(student.getRegdno());
-
-                result.add(EligibleStudentPreviewDTO.builder()
-                        .regdno(student.getRegdno())
-                        .name(student.getName())
-                        .branchCode(student.getBranchCode())
-                        .course(student.getCourse())
-                        .degreeYop(student.getDegreeYop())
-                        .tenthPercentage(career != null && career.getTenthPercentage()     != null
-                                ? career.getTenthPercentage().doubleValue()     : null)
-                        .twelfthPercentage(career != null && career.getTwelvthPercentage()  != null
-                                ? career.getTwelvthPercentage().doubleValue()   : null)
-                        .diplomaPercentage(career != null && career.getDiplomaPercentage()  != null
-                                ? career.getDiplomaPercentage().doubleValue()   : null)
-                        .graduationPercentage(career != null && career.getGraduationPercentage() != null
-                                ? career.getGraduationPercentage().doubleValue() : null)
-                        .build());
-            }
-        }
+        List<EligibleStudentPreviewDTO> result = eligibilityMatcher.findMatching(drive).stream()
+                .map(m -> {
+                    Student s = m.student();
+                    StudentCareer c = m.career();
+                    return EligibleStudentPreviewDTO.builder()
+                            .regdno(s.getRegdno())
+                            .name(s.getName())
+                            .institution(EligibilityRules.institutionOf(s).map(Enum::name).orElse(null))
+                            .branchCode(s.getBranchCode())
+                            .course(s.getCourse())
+                            .degreeYop(s.getDegreeYop())
+                            .tenthPercentage(c == null ? null : toDouble(c.getTenthPercentage()))
+                            .twelfthPercentage(c == null ? null : toDouble(c.getTwelvthPercentage()))
+                            .diplomaPercentage(c == null ? null : toDouble(c.getDiplomaPercentage()))
+                            .graduationPercentage(c == null ? null : toDouble(c.getGraduationPercentage()))
+                            .build();
+                })
+                .collect(Collectors.toList());
 
         log.info("Drive {} eligible student preview: {} students", driveId, result.size());
         return result;
@@ -413,33 +427,35 @@ public class AdminDriveServiceImpl implements AdminDriveService {
                     "Only DRAFT drives can be published.");
         }
 
+        // Only students who satisfy the drive's eligibility rule can be published to.
+        Map<String, Student> eligible = new java.util.LinkedHashMap<>();
+        eligibilityMatcher.findMatching(drive).forEach(m -> eligible.put(m.student().getRegdno(), m.student()));
+
         List<String> selectedRegdnos = request.getSelectedRegdnos();
 
         // If admin didn't explicitly select anyone, include ALL eligible students
         if (selectedRegdnos == null || selectedRegdnos.isEmpty()) {
             log.info("No students explicitly selected for drive {} — including all eligible students", driveId);
-            selectedRegdnos = getEligibleStudentPreviews(driveId)
-                    .stream()
-                    .map(EligibleStudentPreviewDTO::getRegdno)
-                    .collect(Collectors.toList());
+            selectedRegdnos = new ArrayList<>(eligible.keySet());
+        }
+        List<String> notEligible = selectedRegdnos.stream().filter(r -> !eligible.containsKey(r)).toList();
+        if (!notEligible.isEmpty()) {
+            throw new IllegalArgumentException(notEligible.size() + " selected student(s) are not eligible for this drive, e.g. "
+                    + notEligible.get(0) + ". Reload the list and select again.");
         }
 
         // Clear any existing eligible_drives rows (safety — shouldn't exist for DRAFT)
         eligibleDriveRepository.deleteByDriveId(driveId);
 
         // Insert ELIGIBLE_DRIVES rows only for selected students
-        // Branch code is resolved by looking up each student
         List<com.trident.placement.entity.EligibleDrive> toInsert = new ArrayList<>();
-        for (String regdno : selectedRegdnos) {
-            studentRepository.findById(regdno).ifPresent(student -> {
-                String branchCode = student.getBranchCode() != null
-                        ? student.getBranchCode().trim().toUpperCase() : "";
-                toInsert.add(com.trident.placement.entity.EligibleDrive.builder()
-                        .regdno(regdno)
-                        .drive(drive)
-                        .branchCode(branchCode)
-                        .build());
-            });
+        for (String regdno : new java.util.LinkedHashSet<>(selectedRegdnos)) {
+            String branch = eligible.get(regdno).getBranchCode();
+            toInsert.add(com.trident.placement.entity.EligibleDrive.builder()
+                    .regdno(regdno)
+                    .drive(drive)
+                    .branchCode(branch == null ? "" : branch.trim().toUpperCase())
+                    .build());
         }
 
         if (!toInsert.isEmpty()) {
@@ -449,30 +465,30 @@ public class AdminDriveServiceImpl implements AdminDriveService {
         // Flip status to OPEN — now visible to selected students
         drive.setStatus(com.trident.placement.enums.DriveStatus.OPEN);
         Drive published = adminDriveRepository.save(drive);
+        notifications.driveAvailable(driveId, toInsert.stream().map(e -> e.getRegdno()).toList());
 
-        log.info("Drive {} '{}' published — {} students notified",
+        log.info("Drive {} '{}' published to {} students",
                 driveId, published.getCompanyName(), toInsert.size());
 
         long[] counts = getCounts(driveId);
         return toDTO(published, counts[0], counts[1], counts[2]);
     }
 
-    /**
-     * Returns true if the student's career marks meet the drive's minimum criteria.
-     * A null drive criterion means no requirement for that field.
-     * A null or zero student mark means the field is not applicable for them.
-     */
-    private boolean passesCareerFilter(StudentCareer career, Drive drive) {
-        return passesOneMark(career != null ? career.getTenthPercentage()      : null, drive.getMinTenthPercent()) &&
-               passesOneMark(career != null ? career.getTwelvthPercentage()    : null, drive.getMinTwelfthPercent()) &&
-               passesOneMark(career != null ? career.getDiplomaPercentage()    : null, drive.getMinDiplomaPercent()) &&
-               passesOneMark(career != null ? career.getGraduationPercentage() : null, drive.getMinGraduationPercent());
+    private static Double toDouble(java.math.BigDecimal v) {
+        return v == null ? null : v.doubleValue();
     }
 
-    private boolean passesOneMark(java.math.BigDecimal studentMark, java.math.BigDecimal driveMin) {
-        if (driveMin == null) return true;                          // No requirement set
-        if (studentMark == null || studentMark.compareTo(java.math.BigDecimal.ZERO) <= 0) return false; // No mark = fails
-        return studentMark.compareTo(driveMin) >= 0;               // Must meet or exceed minimum
+    /** One DRIVE_ELIGIBILITY row per institution + course + branch. */
+    private List<DriveEligibility> toRows(List<ProgramCatalog.Choice> choices, Drive drive, Long passoutYear) {
+        return choices.stream()
+                .map(c -> DriveEligibility.builder()
+                        .drive(drive)
+                        .institution(c.institution())
+                        .course(c.course())
+                        .branchCode(c.branch())
+                        .passoutYear(passoutYear)
+                        .build())
+                .collect(Collectors.toList());
     }
 
     // ── Private Helpers ───────────────────────────────────────────────────────
@@ -577,6 +593,7 @@ public class AdminDriveServiceImpl implements AdminDriveService {
                 .lpaPackage(drive.getLpaPackage())
                 .minimumCgpa(drive.getMinimumCgpa())
                 .lastDate(drive.getLastDate().format(DATE_FMT))
+                .driveDate(drive.getDriveDate() == null ? null : drive.getDriveDate().format(DATE_FMT))
                 .description(drive.getDescription())
                 .status(drive.getStatus().name())
                 .totalApplicants(totalApplicants)
@@ -585,6 +602,7 @@ public class AdminDriveServiceImpl implements AdminDriveService {
                 .createdAt(drive.getCreatedAt())
                 .updatedAt(drive.getUpdatedAt())
                 .branches(branches)
+                .eligiblePrograms(ProgramCatalog.describe(drive.getEligibilityRows(), drive.getEligibleCourse()))
                 .eligibleCourse(drive.getEligibleCourse())
                 .passoutYear(drive.getPassoutYear())
                 .minTenthPercent(drive.getMinTenthPercent())

@@ -27,4 +27,14 @@ public class CurrentStaff {
         if (!staff) throw ApiException.forbidden("Placement records are only available to the placement office.");
         return auth.getName();
     }
+
+    /** As {@link #require()}, but administrators only. */
+    public String requireAdmin() {
+        String email = require();
+        if (SecurityContextHolder.getContext().getAuthentication().getAuthorities().stream()
+                .noneMatch(a -> "ROLE_ADMIN".equals(a.getAuthority()))) {
+            throw ApiException.forbidden("Only an administrator can do this.");
+        }
+        return email;
+    }
 }

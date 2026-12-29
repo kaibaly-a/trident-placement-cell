@@ -3,6 +3,7 @@ package com.trident.placement.service;
 import com.trident.placement.dto.ApplicationDTO;
 import com.trident.placement.entity.Application;
 import com.trident.placement.entity.Drive;
+import com.trident.placement.entity.DriveEligibility;
 import com.trident.placement.entity.Student;
 import com.trident.placement.enums.ApplicationStatus;
 import com.trident.placement.enums.DriveStatus;
@@ -15,7 +16,7 @@ import com.trident.placement.repository.RoundShortlistRepository;
 import com.trident.placement.service.ShortlistService;
 import com.trident.placement.entity.RoundShortlist;
 import com.trident.placement.enums.ShortlistStatus;
-import com.trident.placement.util.BranchCodeUtils;
+import com.trident.placement.service.eligibility.EligibilityRules;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -38,6 +39,7 @@ public class ApplicationServiceImpl implements ApplicationService {
     private final DriveRepository        driveRepository;
     private final EligibleDriveRepository eligibleDriveRepository;
     private final StudentCgpaRepository  studentCgpaRepository;
+    private final com.trident.placement.repository.StudentCareerRepository studentCareerRepository;
     private final RoundShortlistRepository roundShortlistRepository;
     private final ShortlistService shortlistService;
 
@@ -92,16 +94,9 @@ public class ApplicationServiceImpl implements ApplicationService {
         if (!eligible) {
             log.debug("Student {} not in ELIGIBLE_DRIVES for drive {}. Running real-time check...",
                     actualRegdno, driveId);
-            eligible = isEligibleRealTime(student, drive);
-
-            if (eligible) {
-                // Backfill the pre-computed table so future checks are instant
-                log.info("Real-time check PASSED for student={} drive={}. Backfilling ELIGIBLE_DRIVES.",
-                        actualRegdno, driveId);
-            } else {
-                String reason = buildIneligibilityReason(student, drive);
-                throw new RuntimeException(reason);
-            }
+            String reason = ineligibleReason(student, drive);
+            if (reason != null) throw new RuntimeException(reason);
+            log.info("Real-time check PASSED for student={} drive={}", actualRegdno, driveId);
         }
 
         // ── 5. Drive must be OPEN and deadline not passed ─────────────────────
@@ -147,92 +142,33 @@ public class ApplicationServiceImpl implements ApplicationService {
     // ── Private helpers ───────────────────────────────────────────────────────
 
     /**
-     * Real-time eligibility check — used as a fallback when ELIGIBLE_DRIVES
-     * hasn't been populated yet (e.g., async job still pending or failed).
+     * Used when the student is not in ELIGIBLE_DRIVES. Same rule as everywhere else (EligibilityRules)
+     * plus the drive's CGPA minimum. Old drives without eligibility rows are not limited by program.
      *
-     * Checks:
-     *  1. Student is in their final year (ADMISSIONYEAR ≥ 3 years ago)
-     *  2. Student's branch is in the drive's allowed branch list
-     *  3. Student's CGPA meets the drive minimum
+     * @return why the student cannot apply, or null when they can
      */
-    private boolean isEligibleRealTime(Student student, Drive drive) {
-        // 1. Year check: admission year must be >= 3 years before current year
-        int currentYear = LocalDate.now().getYear();
-        int admissionYear;
-        try {
-            admissionYear = Integer.parseInt(student.getAdmissionYear().trim());
-        } catch (NumberFormatException e) {
-            log.warn("Invalid ADMISSIONYEAR '{}' for student {}", student.getAdmissionYear(), student.getRegdno());
-            return false;
+    private String ineligibleReason(Student student, Drive drive) {
+        List<DriveEligibility> rows = drive.getEligibilityRows() == null ? List.of() : drive.getEligibilityRows();
+        DriveEligibility row = EligibilityRules.matchingRow(student, rows, drive).orElse(null);
+        if (row == null && !rows.isEmpty()) {
+            return "You are not eligible: this drive is not open to your institution, program, branch or pass-out year.";
         }
-        if ((currentYear - admissionYear) < 3) {
-            log.debug("Student {} not in final year (admissionYear={}, currentYear={})",
-                    student.getRegdno(), admissionYear, currentYear);
-            return false;
+        // Drives saved without a batch keep the "third year or later" safeguard they always had.
+        if ((row == null || !EligibilityRules.checksYear(row, drive)) && !CgpaEligibilityService.admittedThreeYearsAgo(student)) {
+            return "You are not eligible: this drive is open to final-year students only.";
         }
-
-        // 2. Branch check (reads from DRIVE_ELIGIBILITY rows)
-        List<String> driveBranches = drive.getEligibilityRows() == null ? List.of()
-                : drive.getEligibilityRows().stream()
-                        .map(er -> er.getBranchCode())
-                        .collect(java.util.stream.Collectors.toList());
-        if (!driveBranches.isEmpty()) {
-            String studentBranch = student.getBranchCode() != null
-                    ? student.getBranchCode().trim().toUpperCase() : "";
-            boolean branchOk = BranchCodeUtils.normalizeList(driveBranches)
-                    .contains(studentBranch);
-            if (!branchOk) {
-                log.debug("Student {} branch '{}' not in drive {} allowed branches {}",
-                        student.getRegdno(), studentBranch, drive.getId(), driveBranches);
-                return false;
-            }
+        if (!EligibilityRules.meetsMarks(studentCareerRepository.findByRegdno(student.getRegdno()).orElse(null), drive)) {
+            return "You are not eligible: your 10th, 12th, diploma or graduation marks do not meet this drive's minimum, or are not recorded.";
         }
-
-        // 3. CGPA check
-        var cgpaRecord = studentCgpaRepository.findByRegdno(student.getRegdno());
-        if (cgpaRecord.isEmpty()) {
-            log.debug("Student {} has no CGPA record — cannot verify CGPA eligibility", student.getRegdno());
-            return false;
+        BigDecimal cgpa = studentCgpaRepository.findByRegdno(student.getRegdno()).map(c -> c.getCgpa()).orElse(null);
+        if (cgpa == null) {
+            return "You are not eligible: your CGPA is not available yet. Contact the placement office.";
         }
-        BigDecimal studentCgpa = cgpaRecord.get().getCgpa();
-        if (drive.getMinimumCgpa() != null && studentCgpa.compareTo(drive.getMinimumCgpa()) < 0) {
-            log.debug("Student {} CGPA {} < drive {} minimum {}", student.getRegdno(),
-                    studentCgpa, drive.getId(), drive.getMinimumCgpa());
-            return false;
+        if (drive.getMinimumCgpa() != null && cgpa.compareTo(drive.getMinimumCgpa()) < 0) {
+            return "You are not eligible: your CGPA does not meet the minimum requirement of " +
+                    drive.getMinimumCgpa() + " for this drive.";
         }
-
-        return true;
-    }
-
-    /**
-     * Builds a human-readable rejection reason for the student.
-     */
-    private String buildIneligibilityReason(Student student, Drive drive) {
-        int currentYear = LocalDate.now().getYear();
-        try {
-            int admissionYear = Integer.parseInt(student.getAdmissionYear().trim());
-            if ((currentYear - admissionYear) < 3) {
-                return "You are not eligible: this drive is open to final-year students only.";
-            }
-        } catch (NumberFormatException ignored) {}
-
-        // Branch check (reads from DRIVE_ELIGIBILITY rows)
-        List<String> driveBranches = drive.getEligibilityRows() == null ? List.of()
-                : drive.getEligibilityRows().stream()
-                        .map(er -> er.getBranchCode())
-                        .collect(java.util.stream.Collectors.toList());
-        if (!driveBranches.isEmpty()) {
-            String studentBranch = student.getBranchCode() != null
-                    ? student.getBranchCode().trim().toUpperCase() : "UNKNOWN";
-            if (!BranchCodeUtils.normalizeList(driveBranches).contains(studentBranch)) {
-                return "You are not eligible: your branch (" + studentBranch +
-                       ") is not in the list of eligible branches for this drive (" +
-                       driveBranches + ").";
-            }
-        }
-
-        return "You are not eligible: your CGPA does not meet the minimum requirement of " +
-               drive.getMinimumCgpa() + " for this drive.";
+        return null;
     }
 
     private ApplicationDTO toDTO(Application app) {

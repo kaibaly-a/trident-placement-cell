@@ -19,8 +19,10 @@ public class DriveDTO {
     private BigDecimal lpaPackage;
     private BigDecimal minimumCgpa;
     private String lastDate;    // formatted as DD-MM-YY
+    private String driveDate; // formatted dd-MM-yyyy, null when not known
     private String description;
     private String status;      // "OPEN" or "CLOSED"
     private java.util.List<String> eligibleBranches;
+    private java.util.List<com.trident.placement.dto.admin.EligibilityDtos.ProgramGroup> eligiblePrograms;
 }
 

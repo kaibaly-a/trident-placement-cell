@@ -218,8 +218,11 @@ public class DriveServiceImpl implements DriveService {
                 .lpaPackage(drive.getLpaPackage())
                 .minimumCgpa(drive.getMinimumCgpa())
                 .lastDate(drive.getLastDate().format(DATE_FMT))
+                .driveDate(drive.getDriveDate() == null ? null : drive.getDriveDate().format(DATE_FMT))
                 .description(drive.getDescription())
                 .status(drive.getStatus().name())
+                .eligiblePrograms(com.trident.placement.service.eligibility.ProgramCatalog.describe(
+                        drive.getEligibilityRows(), drive.getEligibleCourse()))
                 .eligibleBranches(drive.getEligibilityRows() == null ? List.of()
                         : drive.getEligibilityRows().stream()
                                 .map(com.trident.placement.entity.DriveEligibility::getBranchCode)

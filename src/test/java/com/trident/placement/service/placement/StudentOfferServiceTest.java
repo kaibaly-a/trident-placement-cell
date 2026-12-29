@@ -64,7 +64,7 @@ class StudentOfferServiceTest {
         UploadValidator validator = new UploadValidator(DataSize.ofMegabytes(1), DataSize.ofMegabytes(1));
         OfferAudit offerAudit = new OfferAudit(auditRepo);
         PlacementOfferService placements = new PlacementOfferService(apps, mock(StudentRepository.class), mock(DriveJDRepository.class),
-                offers, docs, auditRepo, offerAudit, validator);
+                offers, docs, auditRepo, offerAudit, validator, mock(com.trident.placement.service.student.StudentNotificationService.class));
         service = new StudentOfferService(apps, offers, docs, placements, new PlacementDocumentService(placements, docs, offerAudit,
                 new LocalFileStorageService(tmp.toString()), validator, tm, true), validator);
     }
@@ -170,12 +170,18 @@ class StudentOfferServiceTest {
     }
 
     @Test
-    void policySwitchMakesItViewOnly() {
+    void letterComesAfterAcceptingAndDecidedByIsShown() throws Exception {
         given(OfferStatus.PENDING_RESPONSE);
-        org.springframework.test.util.ReflectionTestUtils.setField(service, "selfService", false);
-        assertFalse(mine().isCanRespond());
         assertFalse(mine().isCanUploadLetter());
-        fails(HttpStatus.FORBIDDEN, () -> service.respond("R1", APP, new OfferResponseRequest(3L, true, null), ME));
-        fails(HttpStatus.FORBIDDEN, () -> service.uploadLetter("R1", APP, PDF, "a.pdf", ME));
+        assertNull(mine().getDecidedAt());
+        fails(HttpStatus.CONFLICT, () -> service.uploadLetter("R1", APP, PDF, "a.pdf", ME));
+        assertEquals(0, files());
+
+        given(OfferStatus.ACCEPTED);
+        assertTrue(mine().isCanUploadLetter());
+        when(auditRepo.findLatestStatusChange(1L, "ACCEPTED")).thenReturn(Optional.of(PlacementOfferAudit.builder()
+                .action("OFFER_STATUS").actor("tpo@example.edu").createdAt(LocalDateTime.now()).build()));
+        assertNotNull(mine().getDecidedAt());
+        assertFalse(mine().isDecidedByMe());
     }
 }

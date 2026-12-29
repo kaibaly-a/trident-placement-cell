@@ -22,6 +22,7 @@ public class DriveJDResponse {
     private BigDecimal lpaPackage;
     private BigDecimal minimumCgpa;
     private String lastDate;           // formatted dd-MM-yyyy
+    private String driveDate; // formatted dd-MM-yyyy, null when not known
     private String driveStatus;        // OPEN / CLOSED
 
     // ── JD: Role & Job Info ───────────────────────────────────────────────────
@@ -37,6 +38,8 @@ public class DriveJDResponse {
     private Boolean      backlogsAllowed;
     private List<String> allowedBranches;
     private List<String> allowedCourses;
+    /** From DRIVE_ELIGIBILITY, i.e. the rule that is actually applied. */
+    private List<com.trident.placement.dto.admin.EligibilityDtos.ProgramGroup> eligiblePrograms;
     private String       batch;
 
     // ── JD: Content ───────────────────────────────────────────────────────────

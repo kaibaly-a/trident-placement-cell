@@ -33,6 +33,7 @@ public class ShortlistServiceImpl implements ShortlistService {
     private final DriveJDRepository              driveJDRepository;
     private final AdminRepository                adminRepository;
     private final com.trident.placement.service.placement.OfferGuard offerGuard;
+    private final com.trident.placement.service.sms.SmsNotifier sms;
 
     private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ofPattern("dd-MM-yyyy");
     private static final int MAX_BULK_SIZE = 1000;
@@ -577,9 +578,14 @@ public class ShortlistServiceImpl implements ShortlistService {
             applicationRepository.save(application);
             log.info("Application {} moved APPLIED -> SHORTLISTED (notified PASSED in {})", application.getId(), round);
         }
-        // Idempotency: don't double-notify
-        if (notificationRepository.existsByApplicationIdAndRoundAndStatus(
-                application.getId(), round, status)) {
+        // Don't repeat what the student was last told about this round. A corrected result is
+        // sent again, even if the same result was also sent before the correction.
+        ShortlistStatus lastTold = notificationRepository.findByApplicationId(application.getId()).stream()
+            .filter(n -> round.equals(n.getRound()))
+            .findFirst() // newest first
+            .map(ShortlistNotification::getStatusNotified)
+            .orElse(null);
+        if (lastTold == status) {
             log.debug("Notification already sent for app={} round={} status={}",
                 application.getId(), round, status);
             return false;
@@ -593,43 +599,10 @@ public class ShortlistServiceImpl implements ShortlistService {
             .sentAt(LocalDateTime.now())
             .build();
         notificationRepository.save(notif);
+        sms.send(com.trident.placement.service.sms.SmsEvent.ROUND_RESULT, application.getDrive().getId(), round,
+            List.of(application.getRegdno()));
         log.info("In-app notification sent: app={} round={} status={}",
             application.getId(), round, status);
         return true;
-    }
-
-    // ── 7. Get Student Notifications ──────────────────────────────────────────
-    @Override
-    @Transactional(readOnly = true)
-    public com.trident.placement.dto.student.StudentNotificationResponse getStudentNotifications(String regdno, int page, int pageSize) {
-        // Find all notifications for student, ordered by sentAt descending in the query
-        List<ShortlistNotification> allNotifications = notificationRepository.findByApplication_Regdno(regdno);
-
-        int totalElements = allNotifications.size();
-        int fromIndex = page * pageSize;
-        int toIndex = Math.min(fromIndex + pageSize, totalElements);
-        
-        List<ShortlistNotification> pagedNotifications = fromIndex < totalElements 
-            ? allNotifications.subList(fromIndex, toIndex) 
-            : Collections.emptyList();
-
-        List<com.trident.placement.dto.student.StudentNotificationDTO> dtos = pagedNotifications.stream().map(sn -> {
-            Drive drive = sn.getApplication().getDrive();
-            return com.trident.placement.dto.student.StudentNotificationDTO.builder()
-                .id(sn.getId())
-                .driveId(drive.getId())
-                .driveName(drive.getCompanyName() + " - " + drive.getRole())
-                .roundName(sn.getRound())
-                .status(sn.getStatusNotified().name())
-                .sentAt(sn.getSentAt() != null ? sn.getSentAt().format(java.time.format.DateTimeFormatter.ISO_LOCAL_DATE_TIME) : "")
-                .build();
-        }).collect(Collectors.toList());
-
-        return com.trident.placement.dto.student.StudentNotificationResponse.builder()
-            .data(dtos)
-            .total(totalElements)
-            .page(page)
-            .pageSize(pageSize)
-            .build();
     }
 }

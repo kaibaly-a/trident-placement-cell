@@ -44,6 +44,10 @@ public class Drive {
     @Column(name = "LAST_DATE", nullable = false)
     private LocalDate lastDate;
 
+    /** The day the company conducts the drive; null when not known. */
+    @Column(name = "DRIVE_DATE")
+    private LocalDate driveDate;
+
     @Column(name = "DESCRIPTION", length = 2000)
     private String description;
 

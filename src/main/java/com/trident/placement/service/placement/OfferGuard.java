@@ -21,7 +21,7 @@ public class OfferGuard {
                 .filter(o -> OfferRules.isActive(o.getOfferStatus()))
                 .ifPresent(o -> {
                     throw new IllegalStateException("This student has a recorded offer for this drive. "
-                            + "Mark the offer as Declined or Withdrawn in Placed Students first.");
+                            + "Withdraw the offer in Placed Students first.");
                 });
     }
 }

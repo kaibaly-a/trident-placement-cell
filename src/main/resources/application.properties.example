@@ -3,7 +3,9 @@ spring.application.name=trident-placement-cell
 server.port=8080
 server.address=0.0.0.0
 
-bput.result.service.url=http://localhost:8081
+# CGPA is calculated from the BPUT results website by this backend (no separate service on port 8081)
+app.bput.base-url=https://results.bput.ac.in
+app.bput.max-parallel-requests=10
 
 # ── CORS ──────────────────────────────────────────────────────────────────────
 app.cors.allowed-origins=http://localhost:3000,http://localhost:8080
@@ -76,10 +78,33 @@ app.profile.cgpa-refresh-cooldown=PT5M
 app.profile.cgpa-refresh-timeout=PT45S
 
 # ── Placed Students ───────────────────────────────────────────────────────────
-# PENDING APPROVAL by the placement office. true = the TPO must verify an uploaded offer letter
-# before marking the accepted offer as verified. Offer documents also follow
-# app.documents.max-pdf-size and app.documents.purge-file-on-delete.
-app.placement.require-verified-offer-letter=true
-# PENDING APPROVAL by the placement office. true = students can accept/decline an offer the TPO has
-# released to them and upload their offer letter. false = view only; the TPO enters both.
-app.placement.student-self-service=true
+# No settings: students accept or decline and upload their letter; the TPO verifies the letter.
+# Offer documents follow app.documents.max-pdf-size and app.documents.purge-file-on-delete.
+
+# ── Round results import (CSV / XLSX) ─────────────────────────────────────────
+app.shortlist.max-import-size=2MB
+
+
+# ── SMS (Twispire) ────────────────────────────────────────────────────────────
+# Off by default. Before turning it on, run db/placement/V6__sms_message_create.sql.
+# provider=mock sends nothing (development); provider=twispire sends real, paid messages.
+app.sms.enabled=${SMS_ENABLED:false}
+app.sms.provider=${SMS_PROVIDER:mock}
+# First real test: registration numbers, separated by commas. Only these students are texted. Empty = everyone.
+app.sms.only-regdnos=${SMS_ONLY_REGDNOS:}
+app.sms.max-per-second=5
+app.sms.base-url=https://sms.twispire.com
+# Secret: set as environment variables (or here, only in the private application.properties)
+app.sms.username=${TWISPIRE_USERNAME:}
+app.sms.password=${TWISPIRE_PASSWORD:}
+app.sms.sender=TRIDET
+app.sms.principal-entity-id=1501672710000024534
+# DLT Content IDs of the approved templates T & P 2, T & P 3 and T & P 5
+app.sms.content-id.tp2=1507161744479733665
+app.sms.content-id.tp3=1507161744489653064
+app.sms.content-id.tp5=1507161745877326386
+# Template per event: tp2, tp3 or tp5, or "off" for no SMS about it
+app.sms.template.new-drive=tp2
+app.sms.template.drive-updated=tp2
+app.sms.template.round-result=tp5
+app.sms.template.offer-update=tp5

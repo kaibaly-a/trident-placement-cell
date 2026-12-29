@@ -26,4 +26,8 @@ public class TpoUserCreateRequest {
     @Email(message = "Enter a valid email address")
     @Size(max = 255, message = "Email must be at most 255 characters")
     private String email;
+
+    /** TAT, TACT or null. Default institution on the drive form. */
+    @Size(max = 10)
+    private String institution;
 }
