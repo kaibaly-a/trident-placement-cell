@@ -62,6 +62,8 @@ spring.servlet.multipart.max-request-size=7MB
 app.documents.max-pdf-size=5MB
 app.documents.max-photo-size=2MB
 app.documents.max-certificates=20
+# Largest total size of the resumes in one "Export with resumes" file
+app.documents.max-export-size=300MB
 
 # Retention / deletion policy - PENDING APPROVAL by the placement office.
 # Defaults: resume can be replaced but not deleted; certificates and photo can be deleted.

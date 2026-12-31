@@ -15,6 +15,16 @@ import org.springframework.stereotype.Component;
 @Component
 public class CurrentStaff {
 
+    /** For responses that only leave something out when the caller is not signed in as staff. */
+    public boolean isStaff() {
+        try {
+            require();
+            return true;
+        } catch (ApiException e) {
+            return false;
+        }
+    }
+
     /** @return the caller's email, for the audit trail */
     public String require() {
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();

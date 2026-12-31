@@ -16,8 +16,6 @@ import com.trident.placement.service.student.StudentProfileService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.http.CacheControl;
-import org.springframework.http.ContentDisposition;
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -33,7 +31,6 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
 
@@ -156,17 +153,7 @@ public class StudentProfileController {
     // ── helpers ──────────────────────────────────────────────────────────────
 
     private ResponseEntity<InputStreamResource> stream(PlacementStudentDocument doc, boolean inline, String purpose) {
-        InputStreamResource body = new InputStreamResource(documentService.open(doc, currentStudent.actor(), purpose));
-        ContentDisposition disposition = (inline ? ContentDisposition.inline() : ContentDisposition.attachment())
-                .filename(doc.getOriginalFileName(), StandardCharsets.UTF_8).build();
-        return ResponseEntity.ok()
-                .contentType(MediaType.parseMediaType(doc.getContentType()))
-                .contentLength(doc.getFileSize())
-                .cacheControl(CacheControl.noStore().cachePrivate())
-                .header(HttpHeaders.CONTENT_DISPOSITION, disposition.toString())
-                .header("X-Content-Type-Options", "nosniff")
-                .header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:")
-                .body(body);
+        return StudentFileResponse.of(doc, documentService.open(doc, currentStudent.actor(), purpose), inline);
     }
 
     private static <T> ResponseEntity<T> noStore(T body) {

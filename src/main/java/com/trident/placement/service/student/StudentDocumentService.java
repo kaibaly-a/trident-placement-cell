@@ -24,7 +24,7 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * Resume, certificate and profile-photo files of the signed-in student.
+ * Resume, certificate and profile-photo files of a student.
  *
  * Consistency between storage and Oracle:
  *  upload  : file is written first; if the database insert fails, the new file is deleted again.
@@ -32,7 +32,8 @@ import java.util.Optional;
  *            file is removed only after that transaction has committed.
  *  delete  : row marked deleted (kept for traceability); the file is removed after commit when
  *            app.documents.purge-file-on-delete=true.
- * Every access is ownership-checked by registration number derived from the token.
+ * Every document is looked up together with its owner. Students get their number from the token; staff
+ * may only read (TpoStudentDocumentController).
  */
 @Slf4j
 @Service
@@ -110,6 +111,10 @@ public class StudentDocumentService {
                 .orElseThrow(() -> ApiException.notFound("No profile photo uploaded."));
     }
 
+    public boolean fileExists(PlacementStudentDocument doc) {
+        return storage.exists(doc.getStorageKey());
+    }
+
     public InputStream open(PlacementStudentDocument doc, String actor, String purpose) {
         try {
             InputStream in = storage.open(doc.getStorageKey());
@@ -118,7 +123,7 @@ public class StudentDocumentService {
             return in;
         } catch (IOException | IllegalArgumentException e) {
             log.error("Stored file missing for document {} ({}): {}", doc.getId(), doc.getStorageKey(), e.getMessage());
-            throw new ApiException(HttpStatus.NOT_FOUND, "The file could not be found. Please upload it again.");
+            throw new ApiException(HttpStatus.NOT_FOUND, "The file could not be found. It needs to be uploaded again.");
         }
     }
 

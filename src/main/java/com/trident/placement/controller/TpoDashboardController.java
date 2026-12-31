@@ -30,10 +30,11 @@ public class TpoDashboardController {
 
     private final TpoDashboardService dashboardService;
 
-    /** Portal-wide drive counts (not batch-scoped). */
+    /** Drive counts for one batch, or for all batches without passoutYear. */
     @GetMapping("/drive-summary")
-    public ResponseEntity<ApiResponse<DriveSummary>> driveSummary() {
-        return ResponseEntity.ok(ApiResponse.ok(dashboardService.getDriveSummary()));
+    public ResponseEntity<ApiResponse<DriveSummary>> driveSummary(
+            @RequestParam(required = false) Long passoutYear) {
+        return ResponseEntity.ok(ApiResponse.ok(dashboardService.getDriveSummary(passoutYear)));
     }
 
     @GetMapping("/action-center")

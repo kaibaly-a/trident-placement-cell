@@ -49,7 +49,7 @@ import java.util.List;
  * POST /api/tpo/student-mgmt/bulk/assign-to-drive    -> add selected students to an open drive
  *
  * Shared filter parameters: scope (BATCH|ALUMNI|ALL|UNASSIGNED), passoutYear, admissionYear, branch,
- * placementStatus, eligibility, applicationStatus, minCgpa, maxCgpa, cgpaMissing, q, sort, dir, page, size.
+ * placementStatus, eligibility, applicationStatus, minCgpa, maxCgpa, cgpaMissing, resume, skills, q, sort, dir, page, size.
  */
 @RestController
 @RequestMapping("/api/tpo/student-mgmt")

@@ -8,6 +8,7 @@ import com.trident.placement.dto.tpo.TpoDashboardDtos.DriveSummary;
 import com.trident.placement.dto.tpo.TpoDashboardDtos.RecentDrive;
 import com.trident.placement.dto.tpo.TpoDashboardDtos.RecentDrives;
 import com.trident.placement.dto.tpo.TpoDashboardDtos.StudentFollowUp;
+import com.trident.placement.repository.AdminDriveRepository;
 import com.trident.placement.repository.StudentRepository;
 import com.trident.placement.util.BatchYearResolver;
 import jakarta.persistence.EntityManager;
@@ -59,7 +60,7 @@ public class TpoDashboardService {
 
     /** One row per drive relevant to the batch, newest first, with batch-scoped counts. */
     /**
-     * The newest drives across all batches (same column layout as DRIVE_OVERVIEW_SQL),
+     * The newest drives of the batch (same column layout as DRIVE_OVERVIEW_SQL),
      * with counts over each drive's full applicant pool. Used by the "Recent placement drives" card.
      * ROWNUM over an ordered subquery, because the college database does not support FETCH FIRST.
      */
@@ -88,6 +89,7 @@ public class TpoDashboardService {
                 FROM eligible_drives ed
                 GROUP BY ed.drive_id
             ) el ON el.drive_id = d.ID
+            WHERE """ + " " + AdminDriveRepository.FOR_BATCH + """
             ORDER BY d.CREATED_AT DESC NULLS LAST, d.ID DESC
             ) WHERE ROWNUM <= :max
             """;
@@ -141,19 +143,21 @@ public class TpoDashboardService {
     private final StudentRepository studentRepository;
 
     // ══════════════════════════════════════════════════════════════════════════
-    // Drive summary (portal-wide, used by the "Open drives" KPI)
+    // Drive summary (used by the "Open drives" KPI)
     // ══════════════════════════════════════════════════════════════════════════
 
     @Transactional(readOnly = true)
-    public DriveSummary getDriveSummary() {
+    public DriveSummary getDriveSummary(Long passoutYear) {
+        Map<String, Object> p = new LinkedHashMap<>();
+        if (passoutYear != null) p.put("yop", passoutYear);
         List<Object[]> r = rows("""
                 SELECT SUM(CASE WHEN STATUS = 'OPEN' AND LAST_DATE >= TRUNC(SYSDATE) THEN 1 ELSE 0 END),
                        SUM(CASE WHEN STATUS = 'OPEN' AND LAST_DATE < TRUNC(SYSDATE) THEN 1 ELSE 0 END),
                        SUM(CASE WHEN STATUS = 'DRAFT' THEN 1 ELSE 0 END),
                        SUM(CASE WHEN STATUS = 'CLOSED' THEN 1 ELSE 0 END),
                        COUNT(*)
-                FROM DRIVES
-                """, new LinkedHashMap<>());
+                FROM DRIVES d
+                """ + (passoutYear == null ? "" : "WHERE " + AdminDriveRepository.FOR_BATCH), p);
         Object[] x = r.isEmpty() ? new Object[5] : r.get(0);
         return DriveSummary.builder()
                 .open(num(x[0]))
@@ -297,10 +301,9 @@ public class TpoDashboardService {
 
         int max = clamp(limit, RECENT_DRIVES_DEFAULT, RECENT_DRIVES_MAX);
         LocalDate today = LocalDate.now();
-        // Newest drives regardless of batch: a batch filter here hid the latest drives whenever
-        // they targeted another batch. Each row carries its own drivePassoutYear.
         Map<String, Object> rp = new LinkedHashMap<>();
         rp.put("max", max);
+        rp.put("yop", yop);
         for (Object[] r : rows(RECENT_DRIVES_SQL, rp)) {
             DriveRow d = toDriveRow(r);
             out.getDrives().add(RecentDrive.builder()

@@ -11,6 +11,7 @@ import com.trident.placement.dto.tpo.StudentMgmtDtos.Stats;
 import com.trident.placement.dto.tpo.StudentMgmtDtos.StudentFilter;
 import com.trident.placement.enums.ApplicationStatus;
 import com.trident.placement.repository.StudentRepository;
+import com.trident.placement.service.placement.CurrentStaff;
 import com.trident.placement.util.BatchYearResolver;
 import com.trident.placement.util.CsvUtil;
 import jakarta.persistence.EntityManager;
@@ -39,7 +40,8 @@ import java.util.Set;
  * list, the statistics, the branch analytics and the export, which guarantees that all
  * of them describe exactly the same set of students.
  *
- * No new tables or columns are used: STUDENT, student_cgpa, applications, eligible_drives, drives.
+ * Tables: STUDENT, student_cgpa, applications, eligible_drives, drives, and for the resume and skill
+ * filters PLACEMENT_STUDENT_DOCUMENT and PLACEMENT_STUDENT_SKILL.
  */
 @Service
 @RequiredArgsConstructor
@@ -60,6 +62,12 @@ public class TpoStudentQueryService {
 
     private static final String BRANCH_EXPR = "NVL(UPPER(TRIM(s.BRANCH_CODE)), 'UNKNOWN')";
 
+    private static final String HAS_RESUME = "EXISTS (SELECT 1 FROM PLACEMENT_STUDENT_DOCUMENT pd "
+            + "WHERE pd.REGDNO = s.REGDNO AND pd.DOCUMENT_TYPE = 'RESUME' AND pd.DELETED_AT IS NULL)";
+    private static final int MAX_SKILLS = 10;
+    /** Characters treated as a space in skills, so "full stack" also finds "Full-Stack". */
+    private static final String SKILL_SEPARATORS = "[-/(),&. ]+";
+
     private static final String SELECT_COLUMNS = """
             SELECT s.REGDNO AS regdno, s.NAME AS sname, s.EMAIL AS email, s.PHNO AS phno,
                    NVL(UPPER(TRIM(s.BRANCH_CODE)), 'UNKNOWN') AS branch, s.COURSE AS course,
@@ -67,8 +75,8 @@ public class TpoStudentQueryService {
                    c.cgpa AS cgpa, c.updated_at AS cgpa_updated,
                    NVL(a.total_apps, 0) AS total_apps, NVL(a.active_apps, 0) AS active_apps,
                    NVL(a.offers, 0) AS offers, NVL(e.elig, 0) AS elig,
-                   sc.TENTHPERCENTAGE AS tenth_pct, sc.TWELVTHPERCENTAGE AS twelfth_pct
-            """;
+                   sc.TENTHPERCENTAGE AS tenth_pct, sc.TWELVTHPERCENTAGE AS twelfth_pct,
+                   CASE WHEN""" + " " + HAS_RESUME + " THEN 1 ELSE 0 END AS has_resume ";
 
     private static final String FROM_CLAUSE = """
             FROM STUDENT s
@@ -97,6 +105,7 @@ public class TpoStudentQueryService {
     private boolean allowAllScope;
 
     private final StudentRepository studentRepository;
+    private final CurrentStaff staff;
 
     // ══════════════════════════════════════════════════════════════════════════
     // Batches
@@ -353,85 +362,22 @@ public class TpoStudentQueryService {
         List<Row> rows = fetchRows(w, selectionOrder(sel), 0, MAX_EXPORT_ROWS);
         if (rows.isEmpty()) throw new IllegalArgumentException("No students match this selection");
 
-        String[] header = {"Student Name", "Email", "Phone Number", "Roll Number", "Branch", "Passout Year",
-                "10th %", "12th %", "CGPA", "Placement Status"};
-        try (org.apache.poi.xssf.streaming.SXSSFWorkbook wb = new org.apache.poi.xssf.streaming.SXSSFWorkbook(200);
-             java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
-            org.apache.poi.ss.usermodel.Sheet sheet = wb.createSheet("Students");
+        return new XlsxExport(StudentWorkbook.write(rows, null), rows.size());
+    }
 
-            org.apache.poi.ss.usermodel.Font bold = wb.createFont();
-            bold.setBold(true);
-            org.apache.poi.ss.usermodel.CellStyle headStyle = wb.createCellStyle();
-            headStyle.setFont(bold);
-            org.apache.poi.ss.usermodel.CellStyle textStyle = wb.createCellStyle();
-            textStyle.setDataFormat(wb.createDataFormat().getFormat("@"));
-            org.apache.poi.ss.usermodel.CellStyle numStyle = wb.createCellStyle();
-            numStyle.setDataFormat(wb.createDataFormat().getFormat("0.00"));
-
-            org.apache.poi.ss.usermodel.Row h = sheet.createRow(0);
-            for (int i = 0; i < header.length; i++) {
-                org.apache.poi.ss.usermodel.Cell c = h.createCell(i);
-                c.setCellValue(header[i]);
-                c.setCellStyle(headStyle);
-            }
-            sheet.createFreezePane(0, 1);
-
-            int r = 1;
-            for (Row row : rows) {
-                org.apache.poi.ss.usermodel.Row x = sheet.createRow(r++);
-                text(x, 0, row.getName(), textStyle);
-                text(x, 1, row.getEmail(), textStyle);
-                text(x, 2, row.getPhone(), textStyle);   // text: keeps leading zeros / no scientific notation
-                text(x, 3, row.getRegdno(), textStyle);
-                text(x, 4, row.getBranch(), textStyle);
-                if (row.getPassoutYear() != null) x.createCell(5).setCellValue(row.getPassoutYear());
-                number(x, 6, row.getTenthPercentage(), numStyle);
-                number(x, 7, row.getTwelfthPercentage(), numStyle);
-                number(x, 8, row.getCgpa(), numStyle);
-                text(x, 9, placementLabel(row.getPlacementStatus()), textStyle);
-            }
-            int[] widths = {28, 34, 16, 16, 10, 12, 9, 9, 8, 16};
-            for (int i = 0; i < widths.length; i++) sheet.setColumnWidth(i, widths[i] * 256);
-
-            wb.write(out);
-            wb.dispose();
-            return new XlsxExport(out.toByteArray(), rows.size());
-        } catch (java.io.IOException e) {
-            throw new IllegalStateException("Could not build the Excel file", e);
+    /** The selected students in table order. Refuses, rather than cutting the list, above {@code max}. */
+    @Transactional(readOnly = true)
+    public List<Row> selectedRows(StudentSelection sel, int max) {
+        List<Row> rows = fetchRows(selectionWhere(sel), selectionOrder(sel), 0, max + 1);
+        if (rows.isEmpty()) throw new IllegalArgumentException("No students match this selection");
+        if (rows.size() > max) {
+            throw new IllegalArgumentException("Select at most " + max + " students at a time.");
         }
+        return rows;
     }
 
     /** Excel bytes plus the number of students written. */
     public record XlsxExport(byte[] bytes, int count) {
-    }
-
-    private static void text(org.apache.poi.ss.usermodel.Row x, int col, String v,
-                             org.apache.poi.ss.usermodel.CellStyle style) {
-        org.apache.poi.ss.usermodel.Cell c = x.createCell(col);
-        c.setCellStyle(style);
-        c.setCellValue(v == null || v.isBlank() ? "\u2014" : v.trim());
-    }
-
-    private static void number(org.apache.poi.ss.usermodel.Row x, int col, Double v,
-                               org.apache.poi.ss.usermodel.CellStyle style) {
-        org.apache.poi.ss.usermodel.Cell c = x.createCell(col);
-        if (v == null) {
-            c.setCellValue("\u2014");
-        } else {
-            c.setCellValue(v);
-            c.setCellStyle(style);
-        }
-    }
-
-    private static String placementLabel(String status) {
-        if (status == null) return null;
-        switch (status) {
-            case "PLACED": return "Placed";
-            case "IN_PROCESS": return "In process";
-            case "NOT_SELECTED": return "Not selected";
-            case "NOT_APPLIED": return "Not applied";
-            default: return status;
-        }
     }
 
     /** Percentage from STUDENT_CAREER; 0 means "not recorded". */
@@ -516,9 +462,11 @@ public class TpoStudentQueryService {
         appendPercentage(w, "sc.TENTHPERCENTAGE", f.getTenthPct(), "10th");
         appendPercentage(w, "sc.TWELVTHPERCENTAGE", f.getTwelfthPct(), "12th");
 
+        appendResume(w, f.getResume());
+        appendSkills(w, f.getSkills());
+
         if (notBlank(f.getQ())) {
-            String escaped = f.getQ().trim().toLowerCase(Locale.ROOT)
-                    .replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+            String escaped = likeText(f.getQ().trim());
             w.sql.append(" AND (LOWER(s.NAME) LIKE :q ESCAPE '\\' OR LOWER(s.REGDNO) LIKE :q ESCAPE '\\'"
                     + " OR LOWER(s.EMAIL) LIKE :q ESCAPE '\\')");
             w.params.put("q", "%" + escaped + "%");
@@ -553,6 +501,40 @@ public class TpoStudentQueryService {
         String param = "pct" + w.params.size();
         w.sql.append(" AND ").append(column).append(" >= :").append(param);
         w.params.put(param, Integer.valueOf(v));
+    }
+
+    /** Resumes and skills are personal: these filters need a signed-in TPO or administrator. */
+    private void appendResume(Where w, String raw) {
+        if (!notBlank(raw) || "ALL".equalsIgnoreCase(raw.trim())) return;
+        staff.require();
+        switch (raw.trim().toUpperCase(Locale.ROOT)) {
+            case "YES" -> w.sql.append(" AND ").append(HAS_RESUME);
+            case "NO" -> w.sql.append(" AND NOT ").append(HAS_RESUME);
+            default -> throw new IllegalArgumentException("Unknown resume filter: " + raw);
+        }
+    }
+
+    /** Whole words only: "java" finds "Java" and "Core Java", but not "JavaScript". */
+    private void appendSkills(Where w, String raw) {
+        if (!notBlank(raw)) return;
+        staff.require();
+        List<String> wanted = java.util.Arrays.stream(raw.split("[,;]"))
+                .map(v -> v.toLowerCase(Locale.ROOT).replaceAll(SKILL_SEPARATORS, " ").trim())
+                .filter(v -> !v.isEmpty()).distinct().toList();
+        if (wanted.size() > MAX_SKILLS) {
+            throw new IllegalArgumentException("Search for at most " + MAX_SKILLS + " skills at a time");
+        }
+        for (int i = 0; i < wanted.size(); i++) {
+            w.sql.append(" AND EXISTS (SELECT 1 FROM PLACEMENT_STUDENT_SKILL ps WHERE ps.REGDNO = s.REGDNO")
+                    .append(" AND ' ' || REGEXP_REPLACE(ps.SKILL_KEY, '").append(SKILL_SEPARATORS)
+                    .append("', ' ') || ' ' LIKE :skill").append(i).append(" ESCAPE '\\')");
+            w.params.put("skill" + i, "% " + likeText(wanted.get(i)) + " %");
+        }
+    }
+
+    /** Lower case, with the LIKE wildcards taken literally. */
+    private static String likeText(String v) {
+        return v.toLowerCase(Locale.ROOT).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
     }
 
     private void appendPlacementStatus(Where w, String raw) {
@@ -671,6 +653,7 @@ public class TpoStudentQueryService {
         params.put("endRow", endRow);
         params.put("startRow", startRow);
 
+        boolean showResume = staff.isStaff();
         List<Row> out = new ArrayList<>();
         for (Object[] r : rows(sql, params)) {
             long total = num(r[10]);
@@ -694,6 +677,7 @@ public class TpoStudentQueryService {
                     .tenthPercentage(pct(r[14]))
                     .twelfthPercentage(pct(r[15]))
                     .placementStatus(statusOf(total, active, offers))
+                    .hasResume(showResume ? num(r[16]) > 0 : null)
                     .build());
         }
         return out;

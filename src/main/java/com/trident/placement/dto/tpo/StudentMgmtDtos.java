@@ -51,6 +51,10 @@ public final class StudentMgmtDtos {
          */
         private String tenthPct;
         private String twelfthPct;
+        /** YES | NO - the student has uploaded a resume (staff only) */
+        private String resume;
+        /** Skills separated by commas; the student must have all of them (staff only) */
+        private String skills;
         private String q;
         /** name | regdno | branch | passoutYear | cgpa | tenth | twelfth | applications | offers */
         private String sort;
@@ -112,6 +116,8 @@ public final class StudentMgmtDtos {
         private long eligibleDrives;
         /** PLACED | IN_PROCESS | NOT_SELECTED | NOT_APPLIED */
         private String placementStatus;
+        /** Null when the caller is not signed in as staff. */
+        private Boolean hasResume;
     }
 
     @Data
@@ -330,6 +336,19 @@ public final class StudentMgmtDtos {
         private List<String> regdnos;
         private StudentFilter filters;
         private List<String> excludedRegdnos;
+    }
+
+    /** What an export with resumes will contain. */
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class ResumeExportSummary {
+        private int students;
+        private int withResume;
+        private long resumeBytes;
+        /** "Name (registration number)" of each student whose resume is missing */
+        private List<String> withoutResume;
     }
 
     @Data

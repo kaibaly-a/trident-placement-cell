@@ -6,6 +6,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.stereotype.Repository;
 import org.springframework.data.repository.query.Param;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -13,6 +14,9 @@ import java.util.Optional;
 public interface PlacementStudentSkillRepository extends JpaRepository<PlacementStudentSkill, Long> {
 
     List<PlacementStudentSkill> findByRegdnoOrderByCategoryAscNameAsc(String regdno);
+
+    /** Technical skills first. */
+    List<PlacementStudentSkill> findByRegdnoInOrderByCategoryDescNameAsc(Collection<String> regdnos);
 
     Optional<PlacementStudentSkill> findByIdAndRegdno(Long id, String regdno);
 

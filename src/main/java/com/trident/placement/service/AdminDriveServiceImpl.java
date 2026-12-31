@@ -68,6 +68,12 @@ public class AdminDriveServiceImpl implements AdminDriveService {
     @Override
     @Transactional(readOnly = true)
     public List<AdminDriveResponse> getDrivesWithCounts(String status) {
+        return getDrivesWithCounts(status, null);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<AdminDriveResponse> getDrivesWithCounts(String status, Long passoutYear) {
         String s = status == null ? "ALL" : status.trim().toUpperCase();
         java.time.LocalDate today = java.time.LocalDate.now();
         List<Drive> drives;
@@ -86,6 +92,11 @@ public class AdminDriveServiceImpl implements AdminDriveService {
                 drives.sort(java.util.Comparator.comparing(Drive::getLastDate).reversed().thenComparing(Drive::getId));
             }
             default -> throw new IllegalArgumentException("status must be ACTIVE, CLOSED or ALL");
+        }
+        if (passoutYear != null) {
+            java.util.Set<Long> ofBatch = adminDriveRepository.findIdsForBatch(passoutYear).stream()
+                    .map(Number::longValue).collect(Collectors.toSet());
+            drives.removeIf(d -> !ofBatch.contains(d.getId()));
         }
         List<Object[]> countRows = adminDriveRepository.findAllDrivesWithCounts();
 

@@ -25,6 +25,21 @@ import java.util.List;
 public interface AdminDriveRepository extends JpaRepository<Drive, Long> {
 
     /**
+     * Native condition on "DRIVES d": the drive is for batch :yop. That is the batch it was created for;
+     * older drives without one count for the batches of the students assigned to or applied for them.
+     */
+    String FOR_BATCH = """
+            (d.PASSOUT_YEAR = :yop OR (d.PASSOUT_YEAR IS NULL AND (
+                EXISTS (SELECT 1 FROM eligible_drives fe JOIN STUDENT fs ON fs.REGDNO = fe.regdno
+                        WHERE fe.drive_id = d.ID AND fs.DEGREE_YOP = :yop)
+                OR EXISTS (SELECT 1 FROM applications fa JOIN STUDENT fs ON fs.REGDNO = fa.regdno
+                           WHERE fa.drive_id = d.ID AND fs.DEGREE_YOP = :yop))))
+            """;
+
+    @Query(nativeQuery = true, value = "SELECT d.ID FROM DRIVES d WHERE " + FOR_BATCH)
+    List<Number> findIdsForBatch(@Param("yop") Long yop);
+
+    /**
      * Returns aggregate application counts per drive in ONE query.
      * Used to build AdminDriveResponse without N+1 queries.
      *

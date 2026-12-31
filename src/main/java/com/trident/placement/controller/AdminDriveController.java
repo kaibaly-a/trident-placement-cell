@@ -53,9 +53,10 @@ public class AdminDriveController {
 
     @GetMapping
     public ResponseEntity<ApiResponse<List<AdminDriveResponse>>> getAllDrives(
-            @org.springframework.web.bind.annotation.RequestParam(value = "status", required = false) String status) {
+            @org.springframework.web.bind.annotation.RequestParam(value = "status", required = false) String status,
+            @RequestParam(required = false) Long passoutYear) {
         // No parameter = all drives (unchanged behaviour for existing callers).
-        List<AdminDriveResponse> drives = adminDriveService.getDrivesWithCounts(status);
+        List<AdminDriveResponse> drives = adminDriveService.getDrivesWithCounts(status, passoutYear);
         return ResponseEntity.ok(ApiResponse.ok(drives));
     }
 

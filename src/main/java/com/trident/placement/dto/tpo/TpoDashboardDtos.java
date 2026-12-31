@@ -21,7 +21,7 @@ public final class TpoDashboardDtos {
     private TpoDashboardDtos() {
     }
 
-    // ── Drive summary (portal-wide) ───────────────────────────────────────────
+    // ── Drive summary ───────────────────────────────────────────
 
     @Data
     @Builder

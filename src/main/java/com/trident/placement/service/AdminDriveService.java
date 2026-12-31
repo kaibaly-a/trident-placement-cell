@@ -13,6 +13,9 @@ public interface AdminDriveService {
 
     /** status: ACTIVE (deadline today or later), CLOSED (deadline passed) or ALL. */
     List<AdminDriveResponse> getDrivesWithCounts(String status);
+
+    /** The same for one passing-out batch; null = all batches. */
+    List<AdminDriveResponse> getDrivesWithCounts(String status, Long passoutYear);
     AdminDriveResponse getDriveById(Long id);
     AdminDriveResponse createDrive(DriveCreateRequest request);
     AdminDriveResponse updateDrive(Long id, DriveUpdateRequest request);
